@@ -1,6 +1,6 @@
 {
   "port": 8787,
-  "publicUrl": "https://n8n.100000whys.cn/a2a",
+  "publicUrl": "https://a2a.100000whys.cn",
   "protocolVersion": "1.0",
   "leaseSeconds": 300,
   "hap": {

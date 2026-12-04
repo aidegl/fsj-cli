@@ -24,7 +24,7 @@ const DOUBAO_KEY = process.env.A2A_DOUBAO_KEY || VOLC.doubaoKey || '';   // 豆�
 const TTS_VOICE = QCFG.ttsVoice || 'zh_female_vv_uranus_bigtts';
 
 // A2A 信箱（LLM quickthink 走这里）
-const MAILBOX = (QCFG.serverUrl || cfg.serverUrl || 'https://n8n.100000whys.cn/a2a').replace(/\/$/, '');
+const MAILBOX = (QCFG.serverUrl || cfg.serverUrl || 'https://a2a.100000whys.cn').replace(/\/$/, '');
 const MAILBOX_TOKEN = cfg.agents['win-main'];
 
 // ---------- 会话状态 ----------

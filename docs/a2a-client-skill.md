@@ -17,7 +17,7 @@
 ```js
 import { AgentClient } from './client.mjs';
 const c = new AgentClient({
-  serverUrl: 'https://n8n.100000whys.cn/a2a',   // 云端信箱
+  serverUrl: 'https://a2a.100000whys.cn',   // 云端信箱
   agentId: '<你的agentId>', token: '<你的token>',
   dbPath: './a2a-<agentId>.db',                  // 本地幂等台账
   handler: async (m) => ({ result: '处理结果' }), // 收到消息自动执行并回执

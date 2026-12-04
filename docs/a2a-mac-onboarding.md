@@ -15,7 +15,7 @@ aliases: [Mac接入指南, 梦瑶机A2A手册]
 
 - agentId：`mac-agent`
 - token：`e5020e827443ad82342aaa882a9ffe65afc4568e0b395f4f`（东城手里那把）
-- 信箱入口：`https://n8n.100000whys.cn/a2a`
+- 信箱入口：`https://a2a.100000whys.cn`
 
 ## 一、前置：Node ≥ 22
 
@@ -45,7 +45,7 @@ git clone https://github.com/aidegl/fsj-cli.git
 ```js
 import { AgentClient } from './client.mjs';
 const c = new AgentClient({
-  serverUrl: 'https://n8n.100000whys.cn/a2a',
+  serverUrl: 'https://a2a.100000whys.cn',
   agentId: 'mac-agent',
   token: 'e5020e827443ad82342aaa882a9ffe65afc4568e0b395f4f',
   dbPath: './a2a-mac.db',
@@ -53,7 +53,7 @@ const c = new AgentClient({
 });
 await c.connect();
 // 另一终端发给自己：
-// node -e "import('./client.mjs').then(async m=>{const c=new m.AgentClient({serverUrl:'https://n8n.100000whys.cn/a2a',agentId:'mac-agent',token:'e5020e827443ad82342aaa882a9ffe65afc4568e0b395f4f',dbPath:'./tmp-send.db'});console.log(await c.send('mac-agent',{hello:'mac'}));process.exit(0)})"
+// node -e "import('./client.mjs').then(async m=>{const c=new m.AgentClient({serverUrl:'https://a2a.100000whys.cn',agentId:'mac-agent',token:'e5020e827443ad82342aaa882a9ffe65afc4568e0b395f4f',dbPath:'./tmp-send.db'});console.log(await c.send('mac-agent',{hello:'mac'}));process.exit(0)})"
 ```
 
 判定：任务 completed + handler 打印 → 第一课过。
@@ -80,7 +80,7 @@ Mac 不跑大模型。需要推理时把请求**转投 win-main**：
 const r = await c.send('win-main', { type: 'quickthink', prompt: '你的问题', system: '简短回答' });
 const taskId = r.message.task_id;
 // 回执查询（重要）：nginx location /a2a/ 会剥前缀，外网完整路径里 a2a 出现两次——不是笔误
-const q = await fetch(`https://n8n.100000whys.cn/a2a/a2a/tasks/${taskId}`, {
+const q = await fetch(`https://a2a.100000whys.cn/a2a/tasks/${taskId}`, {
   headers: { Authorization: 'Bearer <你的token>' },
 });
 const t = await q.json();   // t.state==='completed' 时 t.result 即 qwen3:14b 的回答

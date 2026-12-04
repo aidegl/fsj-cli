@@ -12,7 +12,7 @@ aliases: [A2A学员手册, OpenClaw接入指南]
 
 ## 一、三分钟概念
 
-A2A 信箱是 FSJ 的 agent 可靠通信枢纽（你部署的那个 node 服务，公网入口 `https://n8n.100000whys.cn/a2a`）。四句话讲完：
+A2A 信箱是 FSJ 的 agent 可靠通信枢纽（你部署的那个 node 服务，公网入口 `https://a2a.100000whys.cn`）。四句话讲完：
 
 - **每个 agent 一把 token = 一个身份**。持 token 者即可收发，token 即身份证。
 - **发消息** = POST 投递（云端落库，绝不丢）；**收消息** = SSE 收件流（断线自动补发）。
@@ -38,7 +38,7 @@ pm2 restart a2a-mailbox
 ```js
 import { AgentClient } from './src/a2a/client.mjs';
 const c = new AgentClient({
-  serverUrl: 'https://n8n.100000whys.cn/a2a',
+  serverUrl: 'https://a2a.100000whys.cn',
   agentId: 'openclaw-server',
   token: '<你的token>',
   dbPath: './a2a-oc.db',                       // 本地幂等台账（SQLite）
