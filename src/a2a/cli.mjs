@@ -83,9 +83,9 @@ function printUsage() {
     'fsj a2a — A2A 零轮询事件唤醒与防烧钱桥接 CLI',
     '',
     '用法：',
-    '  fsj a2a send <to> <text|json> [--from win-main] [--conv <id>] [--type message|ping|status|mem_search] [--wait [秒]]',
+    '  fsj a2a send <to> <text|json> [--from win-main] [--conv <id>] [--type message|ping|status|mem_search] [--model <id>] [--wait [秒]]',
     '  fsj a2a status [--agent win-main] [--config <path>]',
-    '  fsj a2a bridge start  [--agent win-main] [--max-turns 6] [--max-daily 30] [--permission-mode plan] [--mem-db <path>]',
+    '  fsj a2a bridge start  [--agent win-main] [--max-turns 6] [--max-daily 30] [--warm-ttl 180] [--model <id>] [--permission-mode plan] [--mem-db <path>]',
     '  fsj a2a bridge run    [--agent win-main] ...  （前台运行，供看护脚本/计划任务托管）',
     '  fsj a2a bridge stop   [--agent win-main]',
     '  fsj a2a bridge status [--agent win-main]',
@@ -127,6 +127,7 @@ export async function run(rawArgs, { json = false } = {}) {
     if (flags.type && !payload.type) payload.type = flags.type;
     if (flags.conv) payload.conv_id = flags.conv;
     if (flags.tenant) payload.tenant_id = flags.tenant;
+    if (flags.model) payload.model = String(flags.model);
     if (!payload.conv_id) payload.conv_id = 'conv-' + crypto.randomUUID().slice(0, 8);
 
     const msg_id = crypto.randomUUID();
@@ -273,7 +274,7 @@ export async function run(rawArgs, { json = false } = {}) {
       }
       const fsjEntry = resolve(FSJ_CLI_ROOT, 'bin/fsj.mjs');
       const childArgs = [fsjEntry, 'a2a', 'bridge', 'run', '--agent', agentId, '--config', cfgPath];
-      for (const k of ['max-turns', 'max-daily', 'burst-window-ms', 'max-burst', 'permission-mode', 'model', 'mem-db', 'cwd', 'system-context']) {
+      for (const k of ['max-turns', 'max-daily', 'burst-window-ms', 'max-burst', 'permission-mode', 'model', 'warm-ttl', 'max-warm', 'mem-db', 'cwd', 'system-context']) {
         if (flags[k] !== undefined && flags[k] !== true) childArgs.push(`--${k}`, String(flags[k]));
       }
       const logFd = openSync(rp.logFile, 'a');
@@ -312,6 +313,8 @@ export async function run(rawArgs, { json = false } = {}) {
           cwd: flags.cwd ? resolve(flags.cwd) : FSJ_CLI_ROOT,
           permissionMode: flags['permission-mode'] || 'plan',
           model: flags.model || null,
+          warmTtlMs: flags['warm-ttl'] !== undefined ? Number(flags['warm-ttl']) * 1000 : 180_000,
+          maxWarmWorkers: flags['max-warm'] !== undefined ? Number(flags['max-warm']) : 2,
         },
         leaseSeconds: Math.max(30, Math.floor((cfg.leaseSeconds || 300) / 3)),
       });
@@ -324,7 +327,8 @@ export async function run(rawArgs, { json = false } = {}) {
       process.on('SIGINT', shutdown);
       process.on('SIGTERM', shutdown);
 
-      console.error(`[a2a-bridge] ${agentId} online (0-polling SSE) @ ${serverUrl} | maxTurns=${bridge.store.maxTurns} maxDaily=${bridge.store.maxDailyCalls}`);
+      const warmSec = flags['warm-ttl'] !== undefined ? Number(flags['warm-ttl']) : 180;
+      console.error(`[a2a-bridge] ${agentId} online (0-polling SSE) @ ${serverUrl} | maxTurns=${bridge.store.maxTurns} maxDaily=${bridge.store.maxDailyCalls} warmTtl=${warmSec}s model=${flags.model || 'default'}`);
       await bridge.start();
       return;
     }

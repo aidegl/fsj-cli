@@ -4,7 +4,7 @@
 //   2. 轻量消息（ping/heartbeat/status/health/mem_search/纯礼貌回执）走 0-Claude 直答
 //   3. 需动脑对话按 conv_id -> session_id 按需单轮无头唤醒 claude -p --resume，答完即休眠
 //   4. 防乒乓死循环 + 突发频控 + 日上限三道硬熔断写死在代码层
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
@@ -44,18 +44,304 @@ export function buildCleanClaudeEnv() {
   return env;
 }
 
+// 热唤醒会话池（stream-json 常驻 + 空闲自动休眠归零 + 按消息热切模型 + LRU 上限）
+// 平时 0 进程 / 0 Token；首条消息冷启后热保活 warmTtlMs（默认 180s），期间同 conv_id 秒级热唤醒，空闲到期自动退回 0 进程
+export class WarmClaudePool {
+  constructor({
+    claudeBin = null,
+    cwd = process.cwd(),
+    permissionMode = 'plan',
+    defaultModel = null,
+    timeoutMs = 150_000,
+    warmTtlMs = 180_000,
+    maxWorkers = 2,
+    spawnFn = spawn,
+  } = {}) {
+    this.bin = resolveClaudeBinary(claudeBin);
+    this.cwd = cwd;
+    this.permissionMode = permissionMode;
+    this.defaultModel = defaultModel || null;
+    this.timeoutMs = timeoutMs;
+    this.warmTtlMs = warmTtlMs;
+    this.maxWorkers = Math.max(1, maxWorkers);
+    this.spawnFn = spawnFn;
+    this.workers = new Map(); // convId -> worker
+  }
+
+  _evictIfNeeded(excludeConvId) {
+    if (this.workers.size < this.maxWorkers) return;
+    let oldestKey = null;
+    let oldestTs = Infinity;
+    for (const [k, w] of this.workers.entries()) {
+      if (k === excludeConvId || w.busy) continue;
+      if (w.lastUsedAt < oldestTs) {
+        oldestTs = w.lastUsedAt;
+        oldestKey = k;
+      }
+    }
+    if (oldestKey) this.closeWorker(oldestKey);
+  }
+
+  _spawnWorker({ convId, sessionId = null, model = null }) {
+    this._evictIfNeeded(convId);
+    const args = [
+      '-p',
+      '--input-format', 'stream-json',
+      '--output-format', 'stream-json',
+      '--verbose',
+      '--permission-mode', this.permissionMode,
+    ];
+    if (sessionId) args.push('--resume', sessionId);
+    if (model) args.push('--model', model);
+
+    const proc = this.spawnFn(this.bin, args, {
+      env: buildCleanClaudeEnv(),
+      cwd: this.cwd,
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    const worker = {
+      convId,
+      model: model || null,
+      sessionId: sessionId || null,
+      proc,
+      alive: true,
+      busy: false,
+      buf: '',
+      stderrBuf: '',
+      pending: null, // { resolve, reject, timer, t0 }
+      queue: [],
+      idleTimer: null,
+      prevTotalCostUsd: 0,
+      lastUsedAt: Date.now(),
+      turns: 0,
+    };
+
+    const failPending = (err) => {
+      if (worker.pending) {
+        const p = worker.pending;
+        worker.pending = null;
+        clearTimeout(p.timer);
+        p.reject(err);
+      }
+      while (worker.queue.length) {
+        const q = worker.queue.shift();
+        q.reject(err);
+      }
+    };
+
+    proc.stdout.on('data', (chunk) => {
+      worker.buf += chunk.toString('utf8');
+      let idx;
+      while ((idx = worker.buf.indexOf('\n')) >= 0) {
+        const line = worker.buf.slice(0, idx).trim();
+        worker.buf = worker.buf.slice(idx + 1);
+        if (!line) continue;
+        let obj = null;
+        try { obj = JSON.parse(line); } catch { continue; }
+        if (obj.session_id && !worker.sessionId) worker.sessionId = obj.session_id;
+        if (obj.type === 'result' && worker.pending) {
+          const p = worker.pending;
+          worker.pending = null;
+          clearTimeout(p.timer);
+          worker.busy = false;
+          worker.lastUsedAt = Date.now();
+          worker.turns += 1;
+
+          if (obj.is_error) {
+            const detail = obj.result || obj.api_error || 'warm claude error';
+            p.reject(new Error(`headless claude error: ${detail}`));
+          } else {
+            // stream-json 的 total_cost_usd 为进程累计值，按差值折算本轮真实成本
+            const cumCost = Number(obj.total_cost_usd || 0);
+            const deltaCost = Math.max(0, cumCost - worker.prevTotalCostUsd);
+            if (cumCost > worker.prevTotalCostUsd) worker.prevTotalCostUsd = cumCost;
+            if (obj.session_id) worker.sessionId = obj.session_id;
+            p.resolve({
+              text: String(obj.result || '').trim(),
+              sessionId: worker.sessionId,
+              durationMs: Math.round(performance.now() - p.t0),
+              costUsd: Number(deltaCost.toFixed(6)),
+              usage: obj.usage || {},
+              warmHit: p.warmHit,
+              model: worker.model || 'default',
+            });
+          }
+          this._pumpNext(worker);
+        }
+      }
+    });
+
+    proc.stderr.on('data', (d) => {
+      worker.stderrBuf = (worker.stderrBuf + d.toString('utf8')).slice(-1024);
+    });
+
+    proc.on('error', (err) => {
+      worker.alive = false;
+      if (worker.idleTimer) clearTimeout(worker.idleTimer);
+      if (this.workers.get(convId) === worker) this.workers.delete(convId);
+      failPending(err);
+    });
+
+    proc.on('exit', (code) => {
+      worker.alive = false;
+      if (worker.idleTimer) clearTimeout(worker.idleTimer);
+      if (this.workers.get(convId) === worker) this.workers.delete(convId);
+      const msg = worker.stderrBuf.trim() || `warm claude exited (code=${code})`;
+      failPending(new Error(`headless claude error: ${msg.slice(0, 240)}`));
+    });
+
+    this.workers.set(convId, worker);
+    return worker;
+  }
+
+  _armIdleTimer(worker) {
+    if (worker.idleTimer) clearTimeout(worker.idleTimer);
+    if (this.warmTtlMs <= 0) {
+      this.closeWorker(worker.convId);
+      return;
+    }
+    worker.idleTimer = setTimeout(() => {
+      if (!worker.busy) this.closeWorker(worker.convId);
+    }, this.warmTtlMs);
+    if (typeof worker.idleTimer.unref === 'function') worker.idleTimer.unref();
+  }
+
+  _pumpNext(worker) {
+    if (!worker.alive || worker.busy) return;
+    const next = worker.queue.shift();
+    if (!next) {
+      this._armIdleTimer(worker);
+      return;
+    }
+    if (worker.idleTimer) clearTimeout(worker.idleTimer);
+    worker.busy = true;
+    const t0 = performance.now();
+    const timer = setTimeout(() => {
+      if (worker.pending) {
+        const p = worker.pending;
+        worker.pending = null;
+        this.closeWorker(worker.convId);
+        p.reject(new Error(`headless claude error: warm turn timeout (${this.timeoutMs}ms)`));
+      }
+    }, this.timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
+
+    worker.pending = { resolve: next.resolve, reject: next.reject, timer, t0, warmHit: next.warmHit };
+    try {
+      worker.proc.stdin.write(JSON.stringify({
+        type: 'user',
+        message: { role: 'user', content: next.prompt },
+      }) + '\n');
+    } catch (err) {
+      clearTimeout(timer);
+      worker.pending = null;
+      worker.busy = false;
+      this.closeWorker(worker.convId);
+      next.reject(err);
+    }
+  }
+
+  async invoke({ prompt, sessionId = null, convId = 'default', model = null }) {
+    const effectiveModel = model || this.defaultModel || null;
+    let worker = this.workers.get(convId);
+    let warmHit = false;
+
+    // 模型热切换：若发件方显式切换了模型，优雅关闭旧热进程并按 --resume 拉起新模型进程
+    if (worker && (!worker.alive || (worker.model || null) !== effectiveModel)) {
+      const carrySid = worker.sessionId || sessionId;
+      this.closeWorker(convId);
+      worker = null;
+      sessionId = carrySid;
+    }
+
+    if (worker && worker.alive) {
+      warmHit = true;
+    } else {
+      worker = this._spawnWorker({ convId, sessionId, model: effectiveModel });
+      warmHit = false;
+    }
+
+    try {
+      return await new Promise((resolveRun, rejectRun) => {
+        worker.queue.push({ prompt, warmHit, resolve: resolveRun, reject: rejectRun });
+        this._pumpNext(worker);
+      });
+    } catch (err) {
+      // 若命中的是已失效热进程，自动回退一次冷启 --resume 重试
+      if (warmHit) {
+        this.closeWorker(convId);
+        const fresh = this._spawnWorker({ convId, sessionId: worker.sessionId || sessionId, model: effectiveModel });
+        return await new Promise((resolveRun, rejectRun) => {
+          fresh.queue.push({ prompt, warmHit: false, resolve: resolveRun, reject: rejectRun });
+          this._pumpNext(fresh);
+        });
+      }
+      throw err;
+    }
+  }
+
+  closeWorker(convId) {
+    const w = this.workers.get(convId);
+    if (!w) return;
+    this.workers.delete(convId);
+    w.alive = false;
+    if (w.idleTimer) clearTimeout(w.idleTimer);
+    try { w.proc.stdin.end(); } catch {}
+    try { w.proc.kill('SIGTERM'); } catch {}
+  }
+
+  closeAll() {
+    for (const k of [...this.workers.keys()]) this.closeWorker(k);
+  }
+
+  getStats() {
+    const now = Date.now();
+    return [...this.workers.values()].map((w) => ({
+      conv_id: w.convId,
+      model: w.model || 'default',
+      session_id: w.sessionId,
+      turns: w.turns,
+      busy: w.busy,
+      idle_s: Math.round((now - w.lastUsedAt) / 1000),
+    }));
+  }
+}
+
 export function defaultHeadlessClaudeInvoker({
   claudeBin = null,
   cwd = process.cwd(),
   permissionMode = 'plan',
   model = null,
-  timeoutMs = 120_000,
+  timeoutMs = 150_000,
+  warmTtlMs = 180_000,
+  maxWarmWorkers = 2,
 } = {}) {
+  if (warmTtlMs > 0) {
+    const pool = new WarmClaudePool({
+      claudeBin,
+      cwd,
+      permissionMode,
+      defaultModel: model,
+      timeoutMs,
+      warmTtlMs,
+      maxWorkers: maxWarmWorkers,
+    });
+    const fn = ({ prompt, sessionId = null, convId = 'default', payload = null }) =>
+      pool.invoke({ prompt, sessionId, convId, model: payload?.model || null });
+    fn.close = () => pool.closeAll();
+    fn.getWarmStats = () => pool.getStats();
+    fn.warmTtlMs = warmTtlMs;
+    return fn;
+  }
+
   const bin = resolveClaudeBinary(claudeBin);
-  return async ({ prompt, sessionId = null }) => {
+  return async ({ prompt, sessionId = null, payload = null }) => {
+    const effectiveModel = payload?.model || model || null;
     const args = ['-p', prompt, '--output-format', 'json', '--permission-mode', permissionMode];
     if (sessionId) args.push('--resume', sessionId);
-    if (model) args.push('--model', model);
+    if (effectiveModel) args.push('--model', effectiveModel);
 
     const t0 = performance.now();
     return new Promise((resolveRun, rejectRun) => {
@@ -80,6 +366,8 @@ export function defaultHeadlessClaudeInvoker({
               durationMs: parsed.duration_ms || elapsed,
               costUsd: Number(parsed.total_cost_usd || 0),
               usage: parsed.usage || {},
+              warmHit: false,
+              model: effectiveModel || 'default',
             });
             return;
           }
@@ -164,6 +452,7 @@ export class A2AHookBridge {
   }
 
   stop() {
+    if (typeof this.llmInvoker?.close === 'function') this.llmInvoker.close();
     this.client.close();
     this.store.close();
   }
@@ -205,6 +494,7 @@ export class A2AHookBridge {
           conv_id: convId,
           uptime_s: Math.round((this.nowMs() - this.startedAt) / 1000),
           llm_tokens: 0,
+          warm_workers: typeof this.llmInvoker?.getWarmStats === 'function' ? this.llmInvoker.getWarmStats() : [],
           bridge: this.store.getStatusSnapshot(),
         };
       } else {
@@ -291,6 +581,8 @@ export class A2AHookBridge {
         agent: this.agentId,
         conv_id: convId,
         session_id: sid,
+        warm_hit: Boolean(llmOut.warmHit),
+        model: llmOut.model || 'default',
         turn: gate.turn,
         max_turns: this.store.maxTurns,
         daily_used: gate.daily_used,

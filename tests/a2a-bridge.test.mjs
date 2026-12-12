@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 
-import { A2AHookBridge } from '../src/a2a/hook-bridge.mjs';
+import { A2AHookBridge, WarmClaudePool } from '../src/a2a/hook-bridge.mjs';
 import { initSchema, openMemDb } from '../src/mem/schema.mjs';
 import { indexDocs } from '../src/mem/scanner.mjs';
 
@@ -373,4 +373,90 @@ test('A2A-6: Global fsj a2a CLI binary exposes send/status/bridge/circuit-reset'
   assert.match(out, /fsj a2a/);
   assert.match(out, /circuit-reset/);
   assert.match(out, /bridge start/);
+  assert.match(out, /--warm-ttl/);
+});
+
+test('A2A-7: WarmClaudePool reuses warm worker on turn 2, tracks delta cost, supports --model hot-switch, and auto-sleeps on idle TTL', async () => {
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+  const spawned = [];
+
+  function fakeSpawn(bin, args) {
+    const proc = new EventEmitter();
+    proc.stdin = new PassThrough();
+    proc.stdout = new PassThrough();
+    proc.stderr = new PassThrough();
+    proc.killed = false;
+    proc.kill = () => { proc.killed = true; proc.emit('exit', 0); };
+
+    const rec = { bin, args, turns: 0, cumCost: 0 };
+    spawned.push(rec);
+
+    const modelIdx = args.indexOf('--model');
+    const modelName = modelIdx >= 0 ? args[modelIdx + 1] : 'default';
+    const resumeIdx = args.indexOf('--resume');
+    const sid = resumeIdx >= 0 ? args[resumeIdx + 1] : `sid-${spawned.length}`;
+
+    let buf = '';
+    proc.stdin.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const req = JSON.parse(line);
+        rec.turns += 1;
+        rec.cumCost += rec.turns === 1 ? 0.03 : 0.005;
+        proc.stdout.write(JSON.stringify({
+          type: 'result',
+          is_error: false,
+          session_id: sid,
+          result: `reply:${modelName}:t${rec.turns}:${req.message.content}`,
+          total_cost_usd: Number(rec.cumCost.toFixed(6)),
+          usage: { input_tokens: 100, output_tokens: 10 },
+        }) + '\n');
+      }
+    });
+    return proc;
+  }
+
+  const pool = new WarmClaudePool({
+    claudeBin: 'fake-claude',
+    defaultModel: 'claude-sonnet-5',
+    warmTtlMs: 120,
+    maxWorkers: 2,
+    spawnFn: fakeSpawn,
+  });
+
+  try {
+    // 第 1 轮冷启动
+    const r1 = await pool.invoke({ convId: 'c-warm', prompt: 'hello-1' });
+    assert.equal(r1.warmHit, false);
+    assert.equal(r1.model, 'claude-sonnet-5');
+    assert.equal(r1.costUsd, 0.03);
+    assert.equal(spawned.length, 1);
+
+    // 第 2 轮同会话秒级热命中：不新拉进程，成本按增量 0.005 计算
+    const r2 = await pool.invoke({ convId: 'c-warm', prompt: 'hello-2' });
+    assert.equal(r2.warmHit, true);
+    assert.equal(r2.sessionId, 'sid-1');
+    assert.equal(r2.costUsd, 0.005);
+    assert.equal(spawned.length, 1, '热唤醒复用同一个常驻进程');
+
+    // 第 3 轮按需热切大模型：优雅替换旧进程并自动 --resume 原 session_id
+    const r3 = await pool.invoke({ convId: 'c-warm', prompt: 'heavy-3', model: 'claude-opus-5' });
+    assert.equal(r3.warmHit, false);
+    assert.equal(r3.model, 'claude-opus-5');
+    assert.equal(r3.sessionId, 'sid-1');
+    assert.equal(spawned.length, 2);
+    assert.ok(spawned[1].args.includes('--resume'));
+    assert.ok(spawned[1].args.includes('claude-opus-5'));
+
+    // 等待超过空闲 TTL（120ms）→ 自动休眠退回 0 进程
+    await new Promise((ok) => setTimeout(ok, 220));
+    assert.equal(pool.getStats().length, 0, '空闲到期后应自动退出归零');
+  } finally {
+    pool.closeAll();
+  }
 });
