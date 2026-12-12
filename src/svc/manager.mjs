@@ -13,7 +13,7 @@ import {
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createConnection } from 'node:net';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, execFile, execFileSync } from 'node:child_process';
 import { BridgeStore, nowIso8 } from '../a2a/bridge-store.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -61,13 +61,13 @@ function readPidFile(pidFile) {
   } catch { return null; }
 }
 
-// 单次轻量 PowerShell 批量查监听端口 PID 与进程启动时间（避免逐个服务多次拉起子进程）
+// 单次轻量 PowerShell 异步批量查监听端口 PID 与进程启动时间（非阻塞，不卡死 HTTP API 事件循环）
 export function batchInspectWindowsPids({ ports = [], pids = [] } = {}) {
   const result = { byPort: {}, byPid: {} };
-  if (process.platform !== 'win32') return result;
+  if (process.platform !== 'win32') return Promise.resolve(result);
   const cleanPorts = [...new Set(ports.filter((p) => Number.isInteger(p) && p > 0))];
   const cleanPids = [...new Set(pids.filter((p) => Number.isInteger(p) && p > 0))];
-  if (!cleanPorts.length && !cleanPids.length) return result;
+  if (!cleanPorts.length && !cleanPids.length) return Promise.resolve(result);
 
   const psScript = `
 $ErrorActionPreference = 'SilentlyContinue'
@@ -94,18 +94,23 @@ foreach ($p in $pidSet) {
 }
 @{ byPort = $portMap; byPid = $procMap } | ConvertTo-Json -Depth 4 -Compress
 `;
-  try {
-    const out = execFileSync('powershell', ['-NoProfile', '-Command', psScript], {
-      encoding: 'utf8',
-      timeout: 5000,
-      windowsHide: true,
-    }).trim();
-    if (out) {
-      const parsed = JSON.parse(out);
-      return { byPort: parsed.byPort || {}, byPid: parsed.byPid || {} };
-    }
-  } catch {}
-  return result;
+  return new Promise((ok) => {
+    execFile(
+      'powershell',
+      ['-NoProfile', '-Command', psScript],
+      { encoding: 'utf8', timeout: 5000, windowsHide: true },
+      (err, stdout) => {
+        if (!err && stdout) {
+          try {
+            const parsed = JSON.parse(stdout.trim());
+            ok({ byPort: parsed.byPort || {}, byPid: parsed.byPid || {} });
+            return;
+          } catch {}
+        }
+        ok(result);
+      }
+    );
+  });
 }
 
 export function manualStopFlagPath(runtimeDir, svcId) {

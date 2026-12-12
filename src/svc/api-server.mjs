@@ -183,6 +183,27 @@ export function startSvcApiServer({ configPath = null, port = null } = {}) {
   const listenPort = Number(port !== null && port !== undefined ? port : (cfg.apiPort ?? 8799));
   let cachedStatus = null;
   let cachedAt = 0;
+  let inflightRefresh = null;
+
+  function triggerRefresh() {
+    if (inflightRefresh) return inflightRefresh;
+    inflightRefresh = getAllStatus({ configPath })
+      .then((st) => {
+        cachedStatus = st;
+        cachedAt = Date.now();
+        return st;
+      })
+      .finally(() => {
+        inflightRefresh = null;
+      });
+    return inflightRefresh;
+  }
+
+  // 后台每 3 秒静默预热缓存，保证悬浮窗每次拉 /api/status 都在 1ms 内返回，绝不阻塞 UI
+  const bgTimer = setInterval(() => {
+    triggerRefresh().catch(() => {});
+  }, 3000);
+  bgTimer.unref();
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://127.0.0.1:${listenPort}`);
@@ -200,12 +221,13 @@ export function startSvcApiServer({ configPath = null, port = null } = {}) {
 
       if (req.method === 'GET' && url.pathname === '/api/status') {
         const force = url.searchParams.get('fresh') === '1';
-        if (!force && cachedStatus && Date.now() - cachedAt < 1500) {
-          sendJson(res, 200, cachedStatus);
+        if (force || !cachedStatus) {
+          const st = await triggerRefresh();
+          sendJson(res, 200, st);
           return;
         }
-        cachedStatus = await getAllStatus({ configPath });
-        cachedAt = Date.now();
+        // SWR 策略：立刻返回内存缓存（<1ms），若已过 2.5s 在后台静默刷新
+        if (Date.now() - cachedAt > 2500) triggerRefresh().catch(() => {});
         sendJson(res, 200, cachedStatus);
         return;
       }
@@ -266,9 +288,12 @@ export function startSvcApiServer({ configPath = null, port = null } = {}) {
     }
   });
 
+  server.on('close', () => clearInterval(bgTimer));
+
   return new Promise((ok, rej) => {
     server.once('error', rej);
     server.listen(listenPort, '127.0.0.1', () => {
+      triggerRefresh().catch(() => {});
       const addr = server.address();
       const actualPort = typeof addr === 'object' && addr ? addr.port : listenPort;
       ok({ server, port: actualPort, url: `http://127.0.0.1:${actualPort}` });

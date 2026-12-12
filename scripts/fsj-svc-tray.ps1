@@ -9,6 +9,18 @@
 $ErrorActionPreference = "SilentlyContinue"
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Net.Http
 
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class FsjNativeCursor {
+  [StructLayout(LayoutKind.Sequential)]
+  public struct POINT { public int X; public int Y; }
+  [DllImport("user32.dll")]
+  public static extern bool GetCursorPos(out POINT lpPoint);
+  public static POINT Pos() { POINT p; GetCursorPos(out p); return p; }
+}
+"@ -ErrorAction SilentlyContinue
+
 $isCapture = ($CaptureCollapsed -ne "" -or $CaptureExpanded -ne "" -or $CaptureAlertLog -ne "")
 $mutex = $null
 if (-not $isCapture) {
@@ -269,7 +281,8 @@ $xaml = @"
             BorderThickness="1"
             CornerRadius="$($theme.metrics.capsuleRadius)"
             Padding="12,0,10,0"
-            Cursor="Hand">
+            Cursor="Hand"
+            CacheMode="BitmapCache">
       <Border.Effect>
         <DropShadowEffect BlurRadius="22" ShadowDepth="6" Opacity="0.44" Color="#05080F"/>
       </Border.Effect>
@@ -311,7 +324,8 @@ $xaml = @"
             BorderBrush="$($theme.colors.panelBorder)"
             BorderThickness="1"
             CornerRadius="$($theme.metrics.panelRadius)"
-            ClipToBounds="True">
+            ClipToBounds="True"
+            CacheMode="BitmapCache">
       <Border.Effect>
         <DropShadowEffect BlurRadius="32" ShadowDepth="10" Opacity="0.54" Color="#05080F"/>
       </Border.Effect>
@@ -415,7 +429,8 @@ $win.Top  = $wa.Top + $edgeGap
 $http = New-Object System.Net.Http.HttpClient
 $http.Timeout = [TimeSpan]::FromSeconds(4)
 
-function Invoke-ApiJson([string]$method, [string]$path, $bodyObj = $null) {
+# 同步版仅用于离线截图模式（-Capture*）；桌面常驻全程走下方非阻塞异步任务泵，绝不卡死 UI 线程
+function Invoke-ApiJsonSync([string]$method, [string]$path, $bodyObj = $null) {
   try {
     if ($method -eq "GET") {
       $resp = $http.GetStringAsync("$ApiUrl$path").GetAwaiter().GetResult()
@@ -432,28 +447,102 @@ function Invoke-ApiJson([string]$method, [string]$path, $bodyObj = $null) {
   }
 }
 
+$script:asyncJobs = New-Object System.Collections.ArrayList
+$script:statusInFlight = $false
+
+function Start-AsyncGet([string]$path, [scriptblock]$onDone) {
+  try {
+    $task = $http.GetStringAsync("$ApiUrl$path")
+    [void]$script:asyncJobs.Add(@{ Kind = "GET"; Task = $task; OnDone = $onDone })
+  } catch {
+    & $onDone $null
+  }
+}
+
+function Start-AsyncPost([string]$path, $bodyObj, [scriptblock]$onDone) {
+  try {
+    $json = ($bodyObj | ConvertTo-Json -Compress)
+    $content = New-Object System.Net.Http.StringContent($json, [System.Text.Encoding]::UTF8, "application/json")
+    $task = $http.PostAsync("$ApiUrl$path", $content)
+    [void]$script:asyncJobs.Add(@{ Kind = "POST"; Task = $task; OnDone = $onDone })
+  } catch {
+    if ($onDone) { & $onDone $null }
+  }
+}
+
 $script:lastData = $null
+$script:lastRenderKey = ""
 $script:openLogId = $null
 $script:rawLogCache = ""
+$script:isDragging = $false
 
-function Snap-ToEdge([bool]$snapHoriz = $false) {
+function Get-CursorDip {
+  $pt = [FsjNativeCursor]::Pos()
+  $src = [System.Windows.PresentationSource]::FromVisual($win)
+  if ($src -and $src.CompositionTarget) {
+    $m = $src.CompositionTarget.TransformFromDevice
+    return $m.Transform((New-Object System.Windows.Point($pt.X, $pt.Y)))
+  }
+  return (New-Object System.Windows.Point($pt.X, $pt.Y))
+}
+
+function Clear-PosAnim {
+  $curL = $win.Left
+  $curT = $win.Top
+  $win.BeginAnimation([System.Windows.Window]::LeftProperty, $null)
+  $win.BeginAnimation([System.Windows.Window]::TopProperty, $null)
+  $win.Left = $curL
+  $win.Top = $curT
+}
+
+function Animate-WindowTo([double]$targetLeft, [double]$targetTop, [int]$ms = 180) {
+  Clear-PosAnim
+  if ($ms -le 0 -or ([Math]::Abs($win.Left - $targetLeft) -lt 1 -and [Math]::Abs($win.Top - $targetTop) -lt 1)) {
+    $win.Left = $targetLeft
+    $win.Top = $targetTop
+    return
+  }
+  $ease = New-Object System.Windows.Media.Animation.CubicEase
+  $ease.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseOut
+  $dur = [System.Windows.Duration]::new([TimeSpan]::FromMilliseconds($ms))
+
+  $aL = New-Object System.Windows.Media.Animation.DoubleAnimation($win.Left, $targetLeft, $dur)
+  $aL.EasingFunction = $ease
+  $aL.FillBehavior = [System.Windows.Media.Animation.FillBehavior]::Stop
+  $win.Left = $targetLeft
+  $win.BeginAnimation([System.Windows.Window]::LeftProperty, $aL)
+
+  $aT = New-Object System.Windows.Media.Animation.DoubleAnimation($win.Top, $targetTop, $dur)
+  $aT.EasingFunction = $ease
+  $aT.FillBehavior = [System.Windows.Media.Animation.FillBehavior]::Stop
+  $win.Top = $targetTop
+  $win.BeginAnimation([System.Windows.Window]::TopProperty, $aT)
+}
+
+function Snap-ToEdge([bool]$magneticEdge = $false, [bool]$animate = $true) {
   $win.UpdateLayout()
   $waNow = [System.Windows.SystemParameters]::WorkArea
   $pad = 14 - $edgeGap
-  if ($snapHoriz) {
-    $centerX = $win.Left + ($win.ActualWidth / 2.0)
-    $midScreen = ($waNow.Left + $waNow.Right) / 2.0
-    if ($centerX -ge $midScreen) {
-      $win.Left = $waNow.Right - $win.ActualWidth + $pad
-    } else {
-      $win.Left = $waNow.Left - $pad
-    }
-  } else {
-    if ($win.Left + $win.ActualWidth -gt $waNow.Right + $pad) { $win.Left = $waNow.Right - $win.ActualWidth + $pad }
-    if ($win.Left -lt $waNow.Left - $pad) { $win.Left = $waNow.Left - $pad }
+  $minL = $waNow.Left - $pad
+  $maxL = [Math]::Max($minL, $waNow.Right - $win.ActualWidth + $pad)
+  $minT = $waNow.Top - $pad
+  $maxT = [Math]::Max($minT, $waNow.Bottom - $win.ActualHeight + $pad)
+
+  $tL = [Math]::Min($maxL, [Math]::Max($minL, $win.Left))
+  $tT = [Math]::Min($maxT, [Math]::Max($minT, $win.Top))
+
+  # 磁吸贴边：离左右屏幕边缘 <= 72px 时丝滑贴到 12px 边距；拖到屏幕中间则尊重停放位置不乱弹回
+  if ($magneticEdge) {
+    if (($tL - $minL) -le 72) { $tL = $minL }
+    elseif (($maxL - $tL) -le 72) { $tL = $maxL }
   }
-  if ($win.Top + $win.ActualHeight -gt $waNow.Bottom + $pad) { $win.Top = [Math]::Max($waNow.Top - $pad, $waNow.Bottom - $win.ActualHeight + $pad) }
-  if ($win.Top -lt $waNow.Top - $pad) { $win.Top = $waNow.Top - $pad }
+  if ($animate -and -not $isCapture) {
+    Animate-WindowTo $tL $tT 180
+  } else {
+    Clear-PosAnim
+    $win.Left = $tL
+    $win.Top = $tT
+  }
 }
 
 function Set-ColoredLogLines([string[]]$lines) {
@@ -495,20 +584,27 @@ function Open-LogDrawer($svc) {
     $LogDrawer.Visibility = "Collapsed"
     $FooterBar.Visibility = "Visible"
     $script:openLogId = $null
+    $script:lastRenderKey = ""
     if ($script:lastData) { Render-Rows $script:lastData }
-    Snap-ToEdge $false
+    Snap-ToEdge $false $true
     return
   }
-  $logRes = Invoke-ApiJson "GET" "/api/logs?name=$id&lines=20"
   $portTag = if ($svc.port) { " $($svc.port)" } else { "" }
   $LogTitle.Text = "▾ $(ShortDisplayName $svc)$portTag · 最近 20 行日志"
-  $lines = if ($logRes -and $logRes.lines) { @($logRes.lines) } else { @() }
-  Set-ColoredLogLines $lines
+  Set-ColoredLogLines @("正在加载日志…")
   $FooterBar.Visibility = "Collapsed"
   $LogDrawer.Visibility = "Visible"
   $script:openLogId = $id
+  $script:lastRenderKey = ""
   if ($script:lastData) { Render-Rows $script:lastData }
-  Snap-ToEdge $false
+  Snap-ToEdge $false $true
+
+  Start-AsyncGet "/api/logs?name=$id&lines=20" {
+    param($logRes)
+    if ($script:openLogId -ne $id) { return }
+    $lines = if ($logRes -and $logRes.lines) { @($logRes.lines) } else { @() }
+    Set-ColoredLogLines $lines
+  }.GetNewClosure()
 }
 
 function Render-Rows($data) {
@@ -536,8 +632,10 @@ function Render-Rows($data) {
     $miToggle.Add_Click({
       param($sender, $e)
       $t = $sender.Tag
-      [void](Invoke-ApiJson "POST" "/api/action" @{ action = $t.action; id = $t.id })
-      Refresh-Status $true
+      Start-AsyncPost "/api/action" @{ action = $t.action; id = $t.id } {
+        param($r)
+        Refresh-Status $true
+      }
     })
     [void]$rowCtx.Items.Add($miToggle)
     $rowBorder.ContextMenu = $rowCtx
@@ -570,12 +668,8 @@ function Render-Rows($data) {
       $orig = $sender.Content
       $sender.IsEnabled = $false
       $sender.Content = if ($t.action -eq "circuit-reset") { "重置中…" } else { "重启中…" }
-      $win.Dispatcher.Invoke([Action]{}, [System.Windows.Threading.DispatcherPriority]::Render)
-      if ($t.action -eq "circuit-reset") {
-        [void](Invoke-ApiJson "POST" "/api/action" @{ action = "circuit-reset"; all = $true })
-      } else {
-        [void](Invoke-ApiJson "POST" "/api/action" @{ action = "restart"; id = $t.id })
-      }
+      $payload = if ($t.action -eq "circuit-reset") { @{ action = "circuit-reset"; all = $true } } else { @{ action = "restart"; id = $t.id } }
+      Start-AsyncPost "/api/action" $payload $null
       $cool = New-Object System.Windows.Threading.DispatcherTimer
       $cool.Interval = [TimeSpan]::FromMilliseconds(1500)
       $btnRef = $sender
@@ -584,6 +678,7 @@ function Render-Rows($data) {
         $s2.Stop()
         $btnRef.Content = $orig
         $btnRef.IsEnabled = $true
+        $script:lastRenderKey = ""
         Refresh-Status $true
       })
       $cool.Start()
@@ -703,14 +798,27 @@ function Render-Rows($data) {
   }
 }
 
+function Get-RenderKey($data) {
+  $parts = @($script:openLogId, [string]$LogDrawer.Visibility)
+  foreach ($s in $data.services) {
+    $a = if ($s.extra) { $s.extra } else { $s.a2a }
+    $calls = if ($a) { "$($a.llm_calls)/$($a.max_daily_calls)/$($a.broken_count)" } else { "" }
+    $parts += "$($s.id):$($s.light):$($s.pid):$($s.manual_stopped):$calls"
+  }
+  return ($parts -join "|")
+}
+
 function Apply-StatusData($data) {
   $script:lastData = $data
+  $newKey = Get-RenderKey $data
+  $changed = ($newKey -ne $script:lastRenderKey)
+
   for ($i = 0; $i -lt 4; $i++) {
     if ($i -lt $data.services.Count) {
       $svc = $data.services[$i]
       $Dots[$i].Fill = LightCoreBrush $svc.light
       $Halos[$i].Fill = LightGlowBrush $svc.light
-      if (-not $isCapture) { Start-HaloAnimation $Halos[$i] $svc.light }
+      if (-not $isCapture -and $changed) { Start-HaloAnimation $Halos[$i] $svc.light }
     }
   }
   $wakeText = [string]$data.summary.a2a_wake_text
@@ -736,39 +844,56 @@ function Apply-StatusData($data) {
   $hm = if ($data.ts -and $data.ts.Length -ge 16) { $data.ts.Substring(11, 5) } else { (Get-Date -Format "HH:mm") }
   $FooterTime.Text = "$hm 巡检"
 
-  if ($PanelBorder.Visibility -eq "Visible") {
+  # 仅在状态真实变化且当前未拖拽时重绘卡片行，杜绝每 3 秒重建 DOM 造成抖动或误吃点击
+  if ($PanelBorder.Visibility -eq "Visible" -and -not $script:isDragging -and ($changed -or $RowsHost.Children.Count -eq 0)) {
+    $script:lastRenderKey = $newKey
     Render-Rows $data
+  } elseif ($changed -and $PanelBorder.Visibility -ne "Visible") {
+    $script:lastRenderKey = ""
   }
 }
 
 function Refresh-Status([bool]$fresh = $false) {
   $q = if ($fresh) { "/api/status?fresh=1" } else { "/api/status" }
-  $data = Invoke-ApiJson "GET" $q
-  if (-not $data) {
-    $CapsuleQuota.Text = "离线"
-    $CapsuleQuota.Foreground = Brush $theme.colors.lightRed
-    for ($i = 0; $i -lt 4; $i++) {
-      $Dots[$i].Fill = Brush $theme.colors.lightRed
-      $Halos[$i].Fill = Brush $theme.colors.lightRedGlow
-    }
+  if ($isCapture) {
+    $data = Invoke-ApiJsonSync "GET" $q
+    if ($data) { Apply-StatusData $data }
     return
   }
-  Apply-StatusData $data
+  if ($script:statusInFlight -and -not $fresh) { return }
+  $script:statusInFlight = $true
+  Start-AsyncGet $q {
+    param($data)
+    $script:statusInFlight = $false
+    if (-not $data) {
+      $CapsuleQuota.Text = "离线"
+      $CapsuleQuota.Foreground = Brush $theme.colors.lightRed
+      for ($i = 0; $i -lt 4; $i++) {
+        $Dots[$i].Fill = Brush $theme.colors.lightRed
+        $Halos[$i].Fill = Brush $theme.colors.lightRedGlow
+      }
+      return
+    }
+    Apply-StatusData $data
+  }
 }
 
 function Toggle-Panel {
+  Clear-PosAnim
   if ($CapsuleBorder.Visibility -eq "Visible") {
     $CapsuleBorder.Visibility = "Collapsed"
     $PanelBorder.Visibility = "Visible"
+    $script:lastRenderKey = ""
     if ($script:lastData) { Render-Rows $script:lastData } else { Refresh-Status $true }
-    Snap-ToEdge $false
+    Snap-ToEdge $false $false
   } else {
     $LogDrawer.Visibility = "Collapsed"
     $FooterBar.Visibility = "Visible"
     $script:openLogId = $null
+    $script:lastRenderKey = ""
     $PanelBorder.Visibility = "Collapsed"
     $CapsuleBorder.Visibility = "Visible"
-    Snap-ToEdge $true
+    Snap-ToEdge $true $false
   }
 }
 
@@ -776,29 +901,93 @@ $miExpand.Add_Click({ Toggle-Panel })
 $miRefresh.Add_Click({ Refresh-Status $true })
 $miExit.Add_Click({ $win.Close() })
 
-$script:dragStart = $null
-$CapsuleBorder.Add_MouseLeftButtonDown({
-  param($s, $e)
-  $script:dragStart = $win.PointToScreen($e.GetPosition($win))
-  $win.DragMove()
-  $endPt = [System.Windows.Input.Mouse]::GetPosition($win)
-  $curScreen = $win.PointToScreen($endPt)
-  $dist = [Math]::Sqrt([Math]::Pow($curScreen.X - $script:dragStart.X, 2) + [Math]::Pow($curScreen.Y - $script:dragStart.Y, 2))
-  if ($dist -lt 5) { Toggle-Panel } else { Snap-ToEdge $true }
-})
+# 60/144fps 丝滑跟手拖拽引擎（CaptureMouse + Win32 GetCursorPos，完全弃用易卡顿的 DragMove）
+$script:dragStartCursor = $null
+$script:dragStartLeft = 0.0
+$script:dragStartTop = 0.0
+$script:dragMoved = $false
+$script:dragClickToggle = $false
 
-$PanelHeader.Add_MouseLeftButtonDown({
-  param($s, $e)
-  if ($e.LeftButton -eq "Pressed") { $win.DragMove(); Snap-ToEdge $true }
-})
+function Test-IsInsideButton($depObj) {
+  $cur = $depObj
+  while ($null -ne $cur) {
+    if ($cur -is [System.Windows.Controls.Primitives.ButtonBase]) { return $true }
+    $cur = [System.Windows.Media.VisualTreeHelper]::GetParent($cur)
+  }
+  return $false
+}
+
+function Attach-SmoothDrag([System.Windows.UIElement]$el, [bool]$clickToToggle) {
+  $el.Add_MouseLeftButtonDown({
+    param($s, $e)
+    if (Test-IsInsideButton $e.OriginalSource) { return }
+    Clear-PosAnim
+    $script:isDragging = $true
+    $script:dragMoved = $false
+    $script:dragClickToggle = $clickToToggle
+    $script:dragStartCursor = Get-CursorDip
+    $script:dragStartLeft = $win.Left
+    $script:dragStartTop = $win.Top
+    [void]$s.CaptureMouse()
+    $e.Handled = $true
+  }.GetNewClosure())
+
+  $el.Add_MouseMove({
+    param($s, $e)
+    if (-not $script:isDragging -or -not $s.IsMouseCaptured) { return }
+    $cur = Get-CursorDip
+    $dx = $cur.X - $script:dragStartCursor.X
+    $dy = $cur.Y - $script:dragStartCursor.Y
+    if (-not $script:dragMoved -and (([Math]::Abs($dx) -gt 4) -or ([Math]::Abs($dy) -gt 4))) {
+      $script:dragMoved = $true
+    }
+    if ($script:dragMoved) {
+      $win.Left = $script:dragStartLeft + $dx
+      $win.Top  = $script:dragStartTop  + $dy
+    }
+  })
+
+  $finishDrag = {
+    param($s)
+    if (-not $script:isDragging) { return }
+    $moved = $script:dragMoved
+    $doToggle = $script:dragClickToggle
+    $script:isDragging = $false
+    if ($s.IsMouseCaptured) { $s.ReleaseMouseCapture() }
+    if (-not $moved -and $doToggle) {
+      Toggle-Panel
+    } elseif ($moved) {
+      Snap-ToEdge $true $true
+    }
+  }
+
+  $el.Add_MouseLeftButtonUp({
+    param($s, $e)
+    if ($script:isDragging) {
+      & $finishDrag $s
+      $e.Handled = $true
+    }
+  }.GetNewClosure())
+
+  $el.Add_LostMouseCapture({
+    param($s, $e)
+    if ($script:isDragging) {
+      & $finishDrag $s
+    }
+  }.GetNewClosure())
+}
+
+Attach-SmoothDrag $CapsuleBorder $true
+Attach-SmoothDrag $PanelHeader $false
 
 $BtnCollapse.Add_Click({ Toggle-Panel })
 $BtnCloseLog.Add_Click({
   $LogDrawer.Visibility = "Collapsed"
   $FooterBar.Visibility = "Visible"
   $script:openLogId = $null
+  $script:lastRenderKey = ""
   if ($script:lastData) { Render-Rows $script:lastData }
-  Snap-ToEdge $false
+  Snap-ToEdge $false $true
 })
 $BtnCopyLog.Add_Click({
   if ($script:rawLogCache) {
@@ -880,15 +1069,45 @@ if ($isCapture) {
   exit 0
 }
 
+# 40ms 非阻塞异步 HTTP 完成泵：UI 线程零等待、零卡顿
+$pumpTimer = New-Object System.Windows.Threading.DispatcherTimer
+$pumpTimer.Interval = [TimeSpan]::FromMilliseconds(40)
+$pumpTimer.Add_Tick({
+  if ($script:asyncJobs.Count -eq 0) { return }
+  for ($i = $script:asyncJobs.Count - 1; $i -ge 0; $i--) {
+    $job = $script:asyncJobs[$i]
+    if (-not $job.Task.IsCompleted) { continue }
+    $script:asyncJobs.RemoveAt($i)
+    $parsed = $null
+    if (-not $job.Task.IsFaulted -and -not $job.Task.IsCanceled) {
+      try {
+        if ($job.Kind -eq "GET") {
+          $raw = $job.Task.Result
+          if ($raw) { $parsed = ($raw | ConvertFrom-Json) }
+        } else {
+          $parsed = @{ ok = $true }
+        }
+      } catch { $parsed = $null }
+    }
+    if ($job.OnDone) {
+      try { & $job.OnDone $parsed } catch {}
+    }
+  }
+})
+
 $timer = New-Object System.Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromSeconds(3)
-$timer.Add_Tick({ Refresh-Status $false })
+$timer.Add_Tick({
+  if (-not $script:isDragging) { Refresh-Status $false }
+})
 $win.Add_Loaded({
-  Refresh-Status $true
+  $pumpTimer.Start()
+  Refresh-Status $false
   $timer.Start()
 })
 $win.Add_Closed({
   $timer.Stop()
+  $pumpTimer.Stop()
   if ($mutex) { try { $mutex.ReleaseMutex(); $mutex.Dispose() } catch {} }
 })
 
