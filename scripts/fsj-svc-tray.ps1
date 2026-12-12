@@ -195,7 +195,7 @@ $theme = @{
     capsuleHeight = 36
     capsuleRadius = 18
     dotSize       = 8
-    panelWidth    = 352
+    panelWidth    = 388
     panelRadius   = 14
     cardHeight    = 60
     cardRadius    = 10
@@ -351,6 +351,52 @@ $xaml = @"
         </Setter.Value>
       </Setter>
     </Style>
+    <Style x:Key="StopBtn" TargetType="Button" BasedOn="{StaticResource HudBtn}">
+      <Setter Property="Padding" Value="8,0"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="bd" Property="Background" Value="$($theme.colors.btnDangerBg)"/>
+                <Setter TargetName="bd" Property="BorderBrush" Value="#80CF5B4E"/>
+                <Setter Property="Foreground" Value="$($theme.colors.textErrSoft)"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="bd" Property="Opacity" Value="0.5"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="StartBtn" TargetType="Button" BasedOn="{StaticResource HudBtn}">
+      <Setter Property="Background" Value="#213FA88E"/>
+      <Setter Property="BorderBrush" Value="#593FA88E"/>
+      <Setter Property="Foreground" Value="$($theme.colors.lightGreen)"/>
+      <Setter Property="Padding" Value="8,0"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="bd" Property="Background" Value="#383FA88E"/>
+                <Setter Property="Foreground" Value="$($theme.colors.textPrimary)"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="bd" Property="Opacity" Value="0.5"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
     <Style x:Key="LogActiveBtn" TargetType="Button" BasedOn="{StaticResource HudBtn}">
       <Setter Property="Background" Value="#33C49776"/>
       <Setter Property="BorderBrush" Value="#99C49776"/>
@@ -467,7 +513,10 @@ $xaml = @"
                 <TextBlock x:Name="HeaderBadgeText" Text="• 4/4 在线" Foreground="$($theme.colors.lightGreen)" FontFamily="$($theme.metrics.fontFamily)" FontSize="10.5" FontWeight="SemiBold"/>
               </Border>
             </StackPanel>
-            <Button x:Name="BtnCollapse" Content="—" Style="{StaticResource HudBtn}" Width="24" Height="24" Padding="0" FontSize="11" DockPanel.Dock="Right" ToolTip="收起为桌面胶囊"/>
+            <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
+              <Button x:Name="BtnCollapse" Content="—" Style="{StaticResource HudBtn}" Width="24" Height="24" Padding="0" FontSize="11" Margin="0,0,5,0" ToolTip="收起为桌面胶囊"/>
+              <Button x:Name="BtnCloseWin" Content="×" Style="{StaticResource StopBtn}" Width="24" Height="24" Padding="0" FontSize="12" ToolTip="关闭悬浮小条（不影响后台服务）"/>
+            </StackPanel>
           </DockPanel>
         </Border>
 
@@ -519,6 +568,7 @@ $LogDrawer       = $win.FindName("LogDrawer")
 $LogTitle        = $win.FindName("LogTitle")
 $LogText         = $win.FindName("LogText")
 $BtnCollapse     = $win.FindName("BtnCollapse")
+$BtnCloseWin     = $win.FindName("BtnCloseWin")
 $BtnCopyLog      = $win.FindName("BtnCopyLog")
 $BtnCloseLog     = $win.FindName("BtnCloseLog")
 
@@ -742,6 +792,29 @@ function Render-Rows($data) {
       $cool.Start()
     })
 
+    $btnToggle = New-Object System.Windows.Controls.Button
+    $btnToggle.Content = if ($svc.running) { "停" } else { "启" }
+    $btnToggle.Style = $win.FindResource($(if ($svc.running) { "StopBtn" } else { "StartBtn" }))
+    $btnToggle.ToolTip = if ($svc.running) { "手动停止（守护不强拉）" } else { "启动此服务" }
+    $btnToggle.Margin = New-Object System.Windows.Thickness(0, 0, 6, 0)
+    $btnToggle.Tag = @{ id = $svcId; action = $(if ($svc.running) { "stop" } else { "start" }) }
+    $btnToggle.Add_Click({
+      param($sender, $e)
+      $t = $sender.Tag
+      $sender.IsEnabled = $false
+      $sender.Content = if ($t.action -eq "stop") { "…" } else { "…" }
+      Start-AsyncPost "/api/action" @{ action = $t.action; id = $t.id } $null
+      $cool = New-Object System.Windows.Threading.DispatcherTimer
+      $cool.Interval = [TimeSpan]::FromMilliseconds(1200)
+      $cool.Add_Tick({
+        param($s2, $e2)
+        $s2.Stop()
+        $script:lastRenderKey = ""
+        Refresh-Status $true
+      })
+      $cool.Start()
+    })
+
     $btnLog = New-Object System.Windows.Controls.Button
     $btnLog.Content = "日志"
     $isLogActive = ($script:openLogId -eq $svcId -and $LogDrawer.Visibility -eq "Visible")
@@ -753,6 +826,7 @@ function Render-Rows($data) {
     })
 
     [void]$btns.Children.Add($btnPrimary)
+    [void]$btns.Children.Add($btnToggle)
     [void]$btns.Children.Add($btnLog)
     [void]$dp.Children.Add($btns)
 
@@ -964,6 +1038,7 @@ $miExit.Add_Click({ $win.Close() })
 [FsjSmoothDrag]::Attach($win, $PanelHeader, $edgeGap, $null)
 
 $BtnCollapse.Add_Click({ Toggle-Panel })
+$BtnCloseWin.Add_Click({ $win.Close() })
 $BtnCloseLog.Add_Click({
   $LogDrawer.Visibility = "Collapsed"
   $FooterBar.Visibility = "Visible"

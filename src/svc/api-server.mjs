@@ -71,7 +71,7 @@ function renderHtmlPage() {
   }
   * { box-sizing: border-box; }
   body { margin: 0; padding: 24px; background: #0f131b; color: var(--fsj-text-primary); font: 13px/1.45 var(--fsj-font-sans); }
-  .panel { width: 352px; margin: 0 auto; background: var(--fsj-glass-panel-bg); backdrop-filter: blur(18px) saturate(135%); border: 1px solid var(--fsj-border-panel); border-radius: 14px; overflow: hidden; box-shadow: 0 18px 42px rgba(5,8,15,.52); }
+  .panel { width: 388px; margin: 0 auto; background: var(--fsj-glass-panel-bg); backdrop-filter: blur(18px) saturate(135%); border: 1px solid var(--fsj-border-panel); border-radius: 14px; overflow: hidden; box-shadow: 0 18px 42px rgba(5,8,15,.52); }
   .head { display: flex; justify-content: space-between; align-items: center; padding: 11px 14px; background: var(--fsj-glass-header-bg); border-bottom: 1px solid var(--fsj-border-divider); }
   .brand { display: flex; align-items: center; gap: 8px; }
   .seal { width: 22px; height: 22px; border-radius: 6px; border: 1px solid rgba(196,151,118,.4); background: rgba(196,151,118,.1); color: var(--fsj-accent-gold); font: 600 12px/20px var(--fsj-font-serif); text-align: center; }
@@ -143,11 +143,14 @@ async function refresh() {
     const priBtn = (isA2A && isWarn)
       ? '<button class="gold" onclick="act(\'circuit-reset\',\'' + s.id + '\',this)">重置熔断</button>'
       : '<button class="' + (isErr ? 'danger' : '') + '" onclick="act(\'restart\',\'' + s.id + '\',this)">重启</button>';
+    const togBtn = s.running
+      ? '<button onclick="act(\'stop\',\'' + s.id + '\',this)" title="手动停止（守护不强拉）">停</button>'
+      : '<button style="background:rgba(63,168,142,.14);border-color:rgba(63,168,142,.38);color:var(--fsj-ok)" onclick="act(\'start\',\'' + s.id + '\',this)">启</button>';
     return '<div class="row ' + s.light + '">' +
       '<div class="dot ' + s.light + '"></div>' +
       '<div class="meta"><div class="name-row"><span class="name">' + (NAMES[s.id] || s.label) + '</span>' + badge + '</div>' +
       '<div class="sub">' + pre + ' · ' + stat + '</div></div>' +
-      priBtn + '<button class="' + (openLog === s.id ? 'log-active' : '') + '" onclick="showLogs(\'' + s.id + '\')">日志</button></div>';
+      priBtn + togBtn + '<button class="' + (openLog === s.id ? 'log-active' : '') + '" onclick="showLogs(\'' + s.id + '\')">日志</button></div>';
   }).join('');
 }
 async function act(action, id, btn) {
