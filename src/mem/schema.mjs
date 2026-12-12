@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS system_documents (
   content_hash TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'verified' CHECK (status IN ('draft', 'verified', 'deprecated', 'archived')),
   dify_doc_id TEXT,
+  dify_synced_hash TEXT,
   dify_sync_state TEXT NOT NULL DEFAULT 'pending' CHECK (dify_sync_state IN ('pending', 'synced', 'skipped', 'error')),
   char_count INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
@@ -176,7 +177,8 @@ const L1_REGISTRY_SEEDS = [
   ['system_documents', 'doc_type', 'TEXT', '文档类型（skill/doc/report/storyboard 等）'],
   ['system_documents', 'content_hash', 'TEXT', 'SHA-256 正文摘要（差集对账核心列）'],
   ['system_documents', 'status', 'TEXT', '生命周期状态：draft/verified/deprecated/archived'],
-  ['system_documents', 'dify_doc_id', 'TEXT', 'Mac mini Dify 知识库远端文档 ID（M2 预留）'],
+  ['system_documents', 'dify_doc_id', 'TEXT', 'Mac mini Dify 知识库远端文档 ID（M2）'],
+  ['system_documents', 'dify_synced_hash', 'TEXT', '最近一次成功同步到 Dify 时的 content_hash（增量比对锚）'],
   ['system_documents', 'dify_sync_state', 'TEXT', 'Dify 单向同步状态（pending/synced/skipped/error）'],
   ['system_documents', 'char_count', 'INTEGER', '正文字符数'],
   ['system_documents', 'created_at', 'TEXT', '东八区创建时间'],
@@ -191,9 +193,23 @@ const L1_REGISTRY_SEEDS = [
   ['causal_relations', 'status', 'TEXT', '四态：hypothesis/supported/validated/rejected（rejected 为一等公民）'],
 ];
 
+export function ensureM2Columns(db) {
+  const cols = db.prepare('PRAGMA table_info("system_documents")').all().map((c) => c.name);
+  if (!cols.includes('dify_synced_hash')) {
+    db.exec('ALTER TABLE system_documents ADD COLUMN dify_synced_hash TEXT;');
+  }
+  const ts = nowIso8();
+  db.prepare(`
+    INSERT OR IGNORE INTO schema_registry
+      (table_name, column_name, col_type, tier, status, description, observation_days, change_count, null_rate, drift_rate, stability_score, created_at, updated_at)
+    VALUES ('system_documents', 'dify_synced_hash', 'TEXT', 'L1_locked', 'active', '最近一次成功同步到 Dify 时的 content_hash（增量比对锚）', 0, 0, 0.0, 0.0, 1.0, ?, ?)
+  `).run(ts, ts);
+}
+
 export function initSchema(db, { agentId, rootDir, includePaths = [], excludeDirs = [] }) {
   const ts = nowIso8();
   db.exec(L1_DDL);
+  ensureM2Columns(db);
 
   const upsertCfg = db.prepare(
     'INSERT INTO mem_config (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at'

@@ -12,6 +12,7 @@ import { dirname, join, relative, resolve, basename } from 'node:path';
 import {
   L1_LOCKED_TABLES,
   assertIdent,
+  ensureM2Columns,
   initSchema,
   nowIso8,
   openMemDb,
@@ -196,6 +197,7 @@ export function scanDiskDocs(rootDir, includePaths = [], extraExcludes = []) {
 
 export function indexDocs(db) {
   const t0 = performance.now();
+  ensureM2Columns(db);
   const cfg = readConfig(db);
   const { docs, dupIds } = scanDiskDocs(cfg.rootDir, cfg.includePaths, cfg.excludeDirs);
   if (dupIds.length) {
@@ -217,8 +219,8 @@ export function indexDocs(db) {
   try {
     const upsertDoc = db.prepare(`
       INSERT INTO system_documents
-        (id, id_source, agent_id, title, file_path, doc_type, content_hash, status, dify_doc_id, dify_sync_state, char_count, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'pending', ?, ?, ?)
+        (id, id_source, agent_id, title, file_path, doc_type, content_hash, status, dify_doc_id, dify_synced_hash, dify_sync_state, char_count, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 'pending', ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         id_source=excluded.id_source,
         title=excluded.title,
@@ -226,6 +228,7 @@ export function indexDocs(db) {
         doc_type=excluded.doc_type,
         content_hash=excluded.content_hash,
         status=excluded.status,
+        dify_sync_state=CASE WHEN system_documents.dify_synced_hash = excluded.content_hash AND system_documents.dify_doc_id IS NOT NULL THEN system_documents.dify_sync_state ELSE 'pending' END,
         char_count=excluded.char_count,
         updated_at=excluded.updated_at
     `);
@@ -681,12 +684,12 @@ export function restoreFromSnapshot({ dbPath, rootDir, snapshotPath }) {
 
     db.exec('COMMIT;');
 
-    // 5. 从磁盘原文重索引文档与 FTS5（保留快照里已验证的 dify_doc_id / dify_sync_state / status）
+    // 5. 从磁盘原文重索引文档与 FTS5（保留快照里已验证的 dify_doc_id / dify_synced_hash / dify_sync_state / status）
     const idxRes = indexDocs(db);
-    const updMeta = db.prepare('UPDATE system_documents SET dify_doc_id=?, dify_sync_state=?, status=? WHERE id=?');
+    const updMeta = db.prepare('UPDATE system_documents SET dify_doc_id=?, dify_synced_hash=?, dify_sync_state=?, status=? WHERE id=?');
     for (const r of records) {
       if (r._type === 'document_meta') {
-        updMeta.run(r.dify_doc_id ?? null, r.dify_sync_state ?? 'pending', r.status ?? 'verified', r.id);
+        updMeta.run(r.dify_doc_id ?? null, r.dify_synced_hash ?? null, r.dify_sync_state ?? 'pending', r.status ?? 'verified', r.id);
       }
     }
 

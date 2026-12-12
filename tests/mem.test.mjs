@@ -5,6 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, unlinkSync, existsSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { createServer } from 'node:http';
 
 function cleanupDir(dir) {
   for (let i = 0; i < 8; i++) {
@@ -19,6 +20,7 @@ function cleanupDir(dir) {
 }
 
 import { initSchema, openMemDb } from '../src/mem/schema.mjs';
+import { recallDifyAndCompare, syncToDify } from '../src/mem/dify.mjs';
 import {
   addCausal,
   addField,
@@ -290,4 +292,159 @@ test('M1-6: Global fsj mem CLI binary responds cleanly', () => {
   const out = execFileSync(process.execPath, ['D:/Item/fsj-cli/bin/fsj.mjs', 'mem', 'help'], { encoding: 'utf8' });
   assert.match(out, /fsj mem/);
   assert.match(out, /reconcile/);
+  assert.match(out, /sync-dify/);
+  assert.match(out, /recall-dify/);
+});
+
+function startMockDifyServer() {
+  const state = { datasets: [], docs: new Map(), calls: [] };
+  const server = createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      const auth = req.headers.authorization || '';
+      const url = new URL(req.url, 'http://127.0.0.1');
+      state.calls.push({ method: req.method, path: url.pathname, hasAuth: auth.startsWith('Bearer ') });
+      if (auth !== 'Bearer dataset-test-secret-key') {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ code: 'unauthorized', message: 'Invalid token' }));
+        return;
+      }
+      const json = body ? JSON.parse(body) : {};
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+
+      if (req.method === 'GET' && url.pathname === '/v1/datasets') {
+        res.end(JSON.stringify({ data: state.datasets }));
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/v1/datasets') {
+        const ds = { id: 'ds-' + (state.datasets.length + 1), name: json.name };
+        state.datasets.push(ds);
+        res.end(JSON.stringify(ds));
+        return;
+      }
+      const createMatch = url.pathname.match(/^\/v1\/datasets\/([^/]+)\/document\/create-by-text$/);
+      if (req.method === 'POST' && createMatch) {
+        const docId = 'dify-doc-' + (state.docs.size + 1);
+        state.docs.set(docId, { id: docId, datasetId: createMatch[1], name: json.name, text: json.text });
+        res.end(JSON.stringify({ document: { id: docId, name: json.name } }));
+        return;
+      }
+      const updateMatch = url.pathname.match(/^\/v1\/datasets\/([^/]+)\/documents\/([^/]+)\/update-by-text$/);
+      if (req.method === 'POST' && updateMatch) {
+        const docId = updateMatch[2];
+        state.docs.set(docId, { id: docId, datasetId: updateMatch[1], name: json.name, text: json.text });
+        res.end(JSON.stringify({ document: { id: docId, name: json.name } }));
+        return;
+      }
+      const retrieveMatch = url.pathname.match(/^\/v1\/datasets\/([^/]+)\/retrieve$/);
+      if (req.method === 'POST' && retrieveMatch) {
+        const hits = [...state.docs.values()].map((d, i) => ({
+          score: Number((0.92 - i * 0.08).toFixed(4)),
+          segment: { content: d.text.slice(0, 120), document: { id: d.id, name: d.name } },
+        }));
+        res.end(JSON.stringify({ query: { content: json.query }, records: hits }));
+        return;
+      }
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ message: 'not found' }));
+    });
+  });
+  return new Promise((resolveStart) => {
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      resolveStart({ server, baseUrl: `http://127.0.0.1:${addr.port}`, state });
+    });
+  });
+}
+
+test('M2-1 & M2-2: one-way incremental Dify sync (verified only, no key leak) + recall-dify & exp_dify_chunk_score', async () => {
+  const { dir, root, dbPath } = makeFixture();
+  // 新增一篇 draft 草稿：必须被 sync-dify 跳过
+  writeFileSync(
+    join(root, 'workspace/notes/wip-draft.md'),
+    '---\nid: DOC-DRAFT-001\ntitle: 未定稿草稿\nstatus: draft\n---\n# 草稿\n尚未验证，禁止同步到 Dify。\n',
+    'utf8'
+  );
+  const envFile = join(dir, '.env.local');
+  writeFileSync(envFile, 'DIFY_DATASET_API_KEY=dataset-test-secret-key\n', 'utf8');
+
+  const { server, baseUrl, state } = await startMockDifyServer();
+  try {
+    const db = openMemDb(dbPath);
+    initSchema(db, { agentId: '061', rootDir: root, includePaths: ['.claude/skills', 'workspace'] });
+    indexDocs(db);
+    db.close();
+
+    // 1. Dry-run 不需要 key 也不发网：2 verified 待新建 + 1 draft 跳过
+    const dry = await syncToDify(dbPath, { 'dry-run': true, 'base-url': baseUrl });
+    assert.equal(dry.ok, true);
+    assert.equal(dry.counts.to_create, 2);
+    assert.equal(dry.counts.skipped_unverified, 1);
+    assert.equal(state.calls.length, 0);
+
+    // 2. 首次单向同步：自动建 dataset + 只推 2 篇 verified
+    const r1 = await syncToDify(dbPath, { 'base-url': baseUrl, 'env-file': envFile });
+    assert.equal(r1.ok, true);
+    assert.equal(r1.dataset_created, true);
+    assert.equal(r1.counts.created, 2);
+    assert.equal(r1.counts.updated, 0);
+    assert.equal(r1.counts.skipped_unverified, 1);
+    assert.equal(state.docs.size, 2, 'draft 草稿绝对不能被上传');
+
+    // 3. 二次幂等重跑：全部 unchanged，0 新建 0 更新
+    const callsBefore = state.calls.length;
+    const r2 = await syncToDify(dbPath, { 'base-url': baseUrl, 'env-file': envFile });
+    assert.equal(r2.ok, true);
+    assert.equal(r2.counts.created, 0);
+    assert.equal(r2.counts.updated, 0);
+    assert.equal(r2.counts.unchanged, 2);
+    assert.equal(state.calls.length, callsBefore, '未改动文档不应发任何 Dify 写请求');
+
+    // 4. 修改 1 篇 verified 文档 → 重索引 → 增量同步只更新那 1 篇
+    const scenePath = join(root, 'workspace/notes/scene-report.md');
+    const updatedBody = readFileSync(scenePath, 'utf8') + '\n追加 M2 实测增量行。\n';
+    writeFileSync(scenePath, updatedBody, 'utf8');
+    const dbIdx = openMemDb(dbPath);
+    indexDocs(dbIdx);
+    dbIdx.close();
+
+    const r3 = await syncToDify(dbPath, { 'base-url': baseUrl, 'env-file': envFile });
+    assert.equal(r3.ok, true);
+    assert.equal(r3.counts.created, 0);
+    assert.equal(r3.counts.updated, 1);
+    assert.equal(r3.counts.unchanged, 1);
+    assert.equal(readFileSync(scenePath, 'utf8'), updatedBody, '单向同步严禁反向改动本地正身文件');
+
+    // 5. 语义召回对比 + L3 exp_dify_chunk_score 埋点
+    const recRes = await recallDifyAndCompare(dbPath, {
+      query: '防皱眉',
+      flags: { 'base-url': baseUrl, 'env-file': envFile, session: 'm2-test', outcome: 'pass' },
+    });
+    assert.equal(recRes.ok, true);
+    assert.equal(recRes.local.count, 1);
+    assert.equal(recRes.dify.count, 2);
+    assert.equal(recRes.dify.top_score, 0.92);
+
+    // 6. 验证健康度看板自动记录 exp_dify_chunk_score 与 M2 进度，且密钥绝未落库/落快照
+    const snapPath = join(dir, 'snapshot.jsonl');
+    const dbChk = openMemDb(dbPath);
+    const recSnap = reconcileDocs(dbChk, { fix: false, snapshotPath: snapPath });
+    assert.equal(recSnap.ok, true);
+    const health = computeFieldHealth(dbChk);
+    const expField = health.fields.find((f) => f.table_name === 'dify_recall_logs' && f.column_name === 'exp_dify_chunk_score');
+    assert.ok(expField, 'exp_dify_chunk_score 必须在 schema_registry 与健康度报告中');
+    assert.equal(expField.tier, 'L3_exp');
+    assert.equal(expField.search_hits_30d, 2);
+    assert.equal(expField.hit_efficacy, 1);
+    assert.equal(health.summary.m2_progress.dify_verified_synced, 2);
+    assert.equal(health.summary.m2_progress.dify_verified_total, 2);
+    dbChk.close();
+
+    const snapRaw = readFileSync(snapPath, 'utf8');
+    assert.equal(snapRaw.includes('dataset-test-secret-key'), false, 'API Key 绝不可出现在 JSONL 快照中');
+  } finally {
+    await new Promise((r) => server.close(r));
+    cleanupDir(dir);
+  }
 });

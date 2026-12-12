@@ -19,6 +19,7 @@ import {
   restoreFromSnapshot,
   searchDocs,
 } from './scanner.mjs';
+import { recallDifyAndCompare, syncToDify } from './dify.mjs';
 
 function parseFlags(argv) {
   const flags = {};
@@ -58,10 +59,12 @@ function printUsage() {
     '  fsj mem index     --db <path> [--import-mj-ledger <ledger.jsonl>]',
     '  fsj mem search    <query> --db <path> [--table <t>] [--field <f>] [--limit N] [--session <sid>] [--outcome pass|revise|fail]',
     '  fsj mem schema    inspect | health | create-table | add-field | promote | deprecate | migrations --db <path>',
-    '  fsj mem causal    add | update | list --db <path>',
-    '  fsj mem reconcile --db <path> [--diff] [--fix] [--snapshot <file.jsonl>]',
-    '  fsj mem restore   --db <new.db> --root <dir> --snapshot <file.jsonl>',
-    '  (任意命令附加 --json 输出机器可读 JSON)',
+    '  fsj mem causal      add | update | list --db <path>',
+    '  fsj mem reconcile   --db <path> [--diff] [--fix] [--snapshot <file.jsonl>]',
+    '  fsj mem restore     --db <new.db> --root <dir> --snapshot <file.jsonl>',
+    '  fsj mem sync-dify   --db <path> [--dry-run] [--base-url <url>] [--dataset-id <id>] [--dataset-name <name>] [--env-file <path>]',
+    '  fsj mem recall-dify <query> --db <path> [--top-k 5] [--method semantic_search|hybrid_search] [--session <sid>] [--outcome pass|revise|fail] [--env-file <path>]',
+    '  (任意命令附加 --json 输出机器可读 JSON；DIFY_DATASET_API_KEY 仅通过环境变量或 --env-file 运行时读取)',
   ].join('\n'));
 }
 
@@ -197,9 +200,11 @@ export async function run(rawArgs, { json = false } = {}) {
       db.close();
       emit(res, (r) => {
         const s = r.summary;
+        const m2 = s.m2_progress;
         const lines = [
           `【mem schema health】字段总计 ${s.total_fields}（L1锁死 ${s.l1_locked} / L2自治 ${s.l2_biz} / L3实验 ${s.l3_exp} / 已废弃 ${s.deprecated_or_archived}）`,
           `控熵裁剪率：${(s.entropy_pruned_ratio * 100).toFixed(1)}%｜因果边：${s.causal_total}（已证伪 ${s.causal_rejected}，证伪率 ${s.causal_falsification_rate === null ? '—' : (s.causal_falsification_rate * 100).toFixed(1) + '%'}）`,
+          `M2 进度：真实检索 ${m2.search_runs}/${m2.search_target}｜已证伪因果 ${m2.causal_rejected}/${m2.causal_rejected_target}｜Dify 单向同步 ${m2.dify_verified_synced}/${m2.dify_verified_total} verified`,
         ];
         for (const f of r.fields) {
           lines.push(`- ${f.table_name}.${f.column_name} [${f.tier}] 检索=${f.search_hits_30d} 活跃天=${f.active_days_30d} 稳定=${(f.stability_score * 100).toFixed(0)}% → ${f.verdict}`);
@@ -297,6 +302,45 @@ export async function run(rawArgs, { json = false } = {}) {
     } finally {
       db.close();
     }
+  }
+
+  if (sub === 'sync-dify') {
+    const dbPath = needDb(flags);
+    const res = await syncToDify(dbPath, flags);
+    emit(res, (r) => {
+      if (r.dry_run) {
+        return [
+          `【mem sync-dify (dry-run)】目标 ${r.base_url}｜dataset=${r.dataset_id}｜API Key=${r.has_api_key ? '已检测' : '缺失'}`,
+          `计划（仅 verified 单向推送）：新建 ${r.counts.to_create} / 更新 ${r.counts.to_update} / 未变跳过 ${r.counts.unchanged} / 非 verified 跳过 ${r.counts.skipped_unverified}（耗时 ${r.elapsed_ms}ms）`,
+        ].join('\n');
+      }
+      const lines = [
+        `【mem sync-dify】${r.ok ? '✓ 单向增量同步完成' : '⚠ 部分失败'}（耗时 ${r.elapsed_ms}ms）`,
+        `目标：${r.base_url}｜dataset=${r.dataset_id}${r.dataset_created ? '（新建）' : ''}`,
+        `结果：新建 ${r.counts.created} / 更新 ${r.counts.updated} / 未变跳过 ${r.counts.unchanged} / 非 verified 跳过 ${r.counts.skipped_unverified} / 失败 ${r.counts.errors}`,
+      ];
+      for (const e of r.errors) lines.push(`  ✘ ${e.file_path} (${e.op}): ${e.error}`);
+      return lines.join('\n');
+    });
+    return;
+  }
+
+  if (sub === 'recall-dify') {
+    const dbPath = needDb(flags);
+    const query = restPos.join(' ') || flags.query || '';
+    const res = await recallDifyAndCompare(dbPath, { query, flags });
+    emit(res, (r) => {
+      const lines = [
+        `【mem recall-dify】"${r.query}"（记录 ${r.recall_id}，已写入 L3 exp_dify_chunk_score 埋点）`,
+        `- 本地 SQLite (${r.local.engine})：命中 ${r.local.count} 篇（${r.local.elapsed_ms}ms）`,
+        `- Mac mini Dify (${r.dify.method})：召回 ${r.dify.count} 片（${r.dify.elapsed_ms}ms），最高相关度=${r.dify.top_score ?? '—'}`,
+      ];
+      for (const c of r.dify.chunks.slice(0, 3)) {
+        lines.push(`  · [score=${c.score}] ${c.document_name}: ${c.content_preview}`);
+      }
+      return lines.join('\n');
+    });
+    return;
   }
 
   throw new Error(`未知 mem 子命令 "${sub}"，运行 fsj mem help 查看用法`);

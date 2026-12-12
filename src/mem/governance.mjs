@@ -361,6 +361,15 @@ export function computeFieldHealth(db) {
   const depCount = regRows.filter((r) => r.status === 'deprecated' || r.status === 'archived').length;
   const nonL1Count = regRows.filter((r) => r.tier !== 'L1_locked').length;
 
+  // M2 验收进度汇总（真实检索轮次 >=20、已证伪因果边 >=3、verified 文档 Dify 同步数）
+  const searchEventsRow = db.prepare("SELECT COUNT(*) AS c FROM query_telemetry WHERE action='search' AND column_name IN ('title', 'exp_dify_chunk_score') OR (action='search' AND table_name != 'system_documents')").get();
+  const difyDocStat = db.prepare(`
+    SELECT
+      SUM(CASE WHEN status='verified' THEN 1 ELSE 0 END) AS verified_total,
+      SUM(CASE WHEN status='verified' AND dify_sync_state='synced' THEN 1 ELSE 0 END) AS verified_synced
+    FROM system_documents
+  `).get();
+
   return {
     generated_at: nowIso8(),
     summary: {
@@ -373,6 +382,14 @@ export function computeFieldHealth(db) {
       causal_total: cStat.total || 0,
       causal_rejected: cStat.rejected || 0,
       causal_falsification_rate: causalFalsificationRate,
+      m2_progress: {
+        search_runs: searchEventsRow?.c || 0,
+        search_target: 20,
+        causal_rejected: cStat.rejected || 0,
+        causal_rejected_target: 3,
+        dify_verified_synced: difyDocStat?.verified_synced || 0,
+        dify_verified_total: difyDocStat?.verified_total || 0,
+      },
     },
     fields,
   };
