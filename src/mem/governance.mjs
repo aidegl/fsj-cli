@@ -1,0 +1,413 @@
+// fsj mem · 三层 Schema 治理引擎（L1 硬锁 / 变更前备份+完整性校验+自动回滚 / 健康度指标 / 因果表）
+import { copyFileSync, mkdirSync, existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import {
+  L1_LOCKED_TABLES,
+  assertIdent,
+  assertSqlType,
+  nowIso8,
+  today8,
+  openMemDb,
+} from './schema.mjs';
+
+function backupDb(db, dbPath, opLabel) {
+  try {
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+  } catch {}
+  const backupDir = join(dirname(dbPath), '.backups');
+  mkdirSync(backupDir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const backupPath = join(backupDir, `memory-${stamp}-${opLabel}.db`);
+  copyFileSync(dbPath, backupPath);
+  return backupPath;
+}
+
+function tableExists(db, tableName) {
+  const row = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(tableName);
+  return Boolean(row);
+}
+
+function getTableColumns(db, tableName) {
+  assertIdent(tableName, '表名');
+  return db.prepare(`PRAGMA table_info("${tableName}")`).all();
+}
+
+export function logTelemetry(db, { action, tableName, columnName, queryText = null, hitCount = 1, sessionId = null, outcome = null }) {
+  const ts = nowIso8();
+  const day = ts.slice(0, 10);
+  db.prepare(`
+    INSERT INTO query_telemetry (ts, day, action, table_name, column_name, query_text, hit_count, session_id, outcome)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(ts, day, action, tableName, columnName, queryText, hitCount, sessionId, outcome);
+}
+
+// 执行受保护 DDL：先备份 → 执行 → PRAGMA integrity_check → 失败自动从备份还原
+function runGuardedMigration(dbPath, { op, tableName, columnName = null, tier = null, note = '' }, mutator) {
+  let db = openMemDb(dbPath);
+  const backupPath = backupDb(db, dbPath, op);
+  const ts = nowIso8();
+  let sqlExecuted = '';
+  try {
+    db.exec('BEGIN IMMEDIATE;');
+    sqlExecuted = mutator(db) || '';
+    const chk = db.prepare('PRAGMA integrity_check;').get();
+    if (!chk || chk.integrity_check !== 'ok') {
+      throw new Error('SQLite integrity_check 未通过：' + JSON.stringify(chk));
+    }
+    db.prepare(`
+      INSERT INTO schema_migrations (op, table_name, column_name, tier, sql_executed, backup_path, status, note, applied_at)
+      VALUES (?, ?, ?, ?, ?, ?, 'applied', ?, ?)
+    `).run(op, tableName, columnName, tier, sqlExecuted, backupPath, note, ts);
+    db.exec('COMMIT;');
+    db.close();
+    return { ok: true, op, tableName, columnName, tier, backupPath, sqlExecuted };
+  } catch (err) {
+    try { db.exec('ROLLBACK;'); } catch {}
+    try { db.close(); } catch {}
+    // 自动用变更前备份恢复，确保零半截态
+    if (existsSync(backupPath)) {
+      copyFileSync(backupPath, dbPath);
+    }
+    // 在恢复后的库中记录回滚审计行
+    try {
+      const rdb = openMemDb(dbPath);
+      rdb.prepare(`
+        INSERT INTO schema_migrations (op, table_name, column_name, tier, sql_executed, backup_path, status, note, applied_at)
+        VALUES (?, ?, ?, ?, ?, ?, 'rolled_back', ?, ?)
+      `).run(op, tableName, columnName, tier, sqlExecuted || '(failed before sql)', backupPath, String(err.message), ts);
+      rdb.close();
+    } catch {}
+    throw err;
+  }
+}
+
+export function createBizTable(dbPath, { tableName, columns, description = '' }) {
+  assertIdent(tableName, '业务表名');
+  if (L1_LOCKED_TABLES.has(tableName) || tableName.startsWith('system_')) {
+    throw new Error(`拒绝建表 "${tableName}"：system_* 与 L1 系统表名受保护，专员业务表请使用领域名（如 mj_jobs / scene_builds）`);
+  }
+  if (!Array.isArray(columns) || !columns.length) {
+    throw new Error('create-table 至少需要一个字段定义（格式：name:TYPE）');
+  }
+
+  const parsedCols = columns.map((c) => {
+    const [rawName, rawType = 'TEXT'] = typeof c === 'string' ? c.split(':') : [c.name, c.type];
+    assertIdent(rawName, '字段名');
+    const colType = assertSqlType(rawType);
+    const tier = rawName.startsWith('exp_') ? 'L3_exp' : 'L2_biz';
+    return { name: rawName, type: colType, tier, desc: typeof c === 'object' && c.description ? c.description : '' };
+  });
+
+  const hasId = parsedCols.some((c) => c.name === 'id');
+  const colDefs = [
+    ...(hasId ? [] : ['"id" TEXT PRIMARY KEY']),
+    ...parsedCols.map((c) => (c.name === 'id' ? `"id" ${c.type} PRIMARY KEY` : `"${c.name}" ${c.type}`)),
+    '"created_at" TEXT NOT NULL',
+    '"updated_at" TEXT NOT NULL',
+  ];
+
+  return runGuardedMigration(
+    dbPath,
+    { op: 'create_table', tableName, tier: 'L2_biz', note: description },
+    (db) => {
+      if (tableExists(db, tableName)) {
+        throw new Error(`表 "${tableName}" 已存在，请使用 add-field 扩列`);
+      }
+      const sql = `CREATE TABLE "${tableName}" (${colDefs.join(', ')});`;
+      db.exec(sql);
+      const ts = nowIso8();
+      const ins = db.prepare(`
+        INSERT OR REPLACE INTO schema_registry
+          (table_name, column_name, col_type, tier, status, description, observation_days, change_count, null_rate, drift_rate, stability_score, created_at, updated_at)
+        VALUES (?, ?, ?, ?, 'active', ?, ?, 0, 0.0, 0.0, 1.0, ?, ?)
+      `);
+      if (!hasId) ins.run(tableName, 'id', 'TEXT', 'L2_biz', '业务行主键', 0, ts, ts);
+      for (const c of parsedCols) {
+        ins.run(tableName, c.name, c.type, c.tier, c.desc || description, c.tier === 'L3_exp' ? 14 : 0, ts, ts);
+      }
+      ins.run(tableName, 'created_at', 'TEXT', 'L2_biz', '创建时间', 0, ts, ts);
+      ins.run(tableName, 'updated_at', 'TEXT', 'L2_biz', '更新时间', 0, ts, ts);
+      return sql;
+    }
+  );
+}
+
+export function addField(dbPath, { tableName, columnName, colType = 'TEXT', tier = 'exp', description = '', observationDays = 14 }) {
+  assertIdent(tableName, '表名');
+  assertIdent(columnName, '字段名');
+  const sqlType = assertSqlType(colType);
+
+  if (L1_LOCKED_TABLES.has(tableName) || tableName.startsWith('system_')) {
+    throw new Error(`拒绝修改 L1 锁死表 "${tableName}"：系统标准化表结构不可由专员扩列（请建专员业务表或走 052 架构升级）`);
+  }
+
+  const normalizedTier = tier === 'biz' || tier === 'L2_biz' ? 'L2_biz' : tier === 'exp' || tier === 'L3_exp' ? 'L3_exp' : null;
+  if (!normalizedTier) {
+    throw new Error(`非法 tier "${tier}"：仅允许 biz (L2 自治) 或 exp (L3 实验)`);
+  }
+  if (normalizedTier === 'L3_exp' && !columnName.startsWith('exp_')) {
+    throw new Error(`实验区字段必须以 "exp_" 开头（收到 "${columnName}"），便于睡眠体检自动识别与晋升/淘汰`);
+  }
+
+  return runGuardedMigration(
+    dbPath,
+    { op: 'add_field', tableName, columnName, tier: normalizedTier, note: description },
+    (db) => {
+      if (!tableExists(db, tableName)) {
+        throw new Error(`目标表 "${tableName}" 不存在，请先运行 fsj mem schema create-table`);
+      }
+      const existing = getTableColumns(db, tableName);
+      if (existing.some((c) => c.name === columnName)) {
+        throw new Error(`字段 "${tableName}.${columnName}" 已存在，禁止重复添加或直接覆写类型`);
+      }
+      const sql = `ALTER TABLE "${tableName}" ADD COLUMN "${columnName}" ${sqlType};`;
+      db.exec(sql);
+      const ts = nowIso8();
+      db.prepare(`
+        INSERT INTO schema_registry
+          (table_name, column_name, col_type, tier, status, description, observation_days, change_count, null_rate, drift_rate, stability_score, created_at, updated_at)
+        VALUES (?, ?, ?, ?, 'active', ?, ?, 0, 0.0, 0.0, 1.0, ?, ?)
+      `).run(tableName, columnName, sqlType, normalizedTier, description, normalizedTier === 'L3_exp' ? observationDays : 0, ts, ts);
+      return sql;
+    }
+  );
+}
+
+export function promoteField(dbPath, { tableName, columnName, note = '' }) {
+  assertIdent(tableName, '表名');
+  assertIdent(columnName, '字段名');
+  if (L1_LOCKED_TABLES.has(tableName)) {
+    throw new Error(`拒绝操作 L1 锁死表 "${tableName}"`);
+  }
+  return runGuardedMigration(
+    dbPath,
+    { op: 'promote_field', tableName, columnName, tier: 'L2_biz', note },
+    (db) => {
+      const reg = db.prepare('SELECT * FROM schema_registry WHERE table_name=? AND column_name=?').get(tableName, columnName);
+      if (!reg) throw new Error(`未在 schema_registry 找到 "${tableName}.${columnName}"`);
+      if (reg.tier === 'L1_locked') throw new Error('L1 锁死字段已是最高标准，无需晋升');
+      if (reg.tier === 'L2_biz') throw new Error(`"${tableName}.${columnName}" 已是 L2 自治字段（晋升 L1 需跨 ≥3 岗复现并经 052+东城评审）`);
+      if (reg.status !== 'active') throw new Error(`仅 active 状态的实验字段可晋升（当前：${reg.status}）`);
+      const ts = nowIso8();
+      db.prepare(`
+        UPDATE schema_registry
+        SET tier='L2_biz', change_count=change_count+1, updated_at=?
+        WHERE table_name=? AND column_name=?
+      `).run(ts, tableName, columnName);
+      logTelemetry(db, { action: 'promote', tableName, columnName, queryText: note || 'promote L3->L2', hitCount: 1 });
+      return `UPDATE schema_registry SET tier='L2_biz' WHERE table_name='${tableName}' AND column_name='${columnName}'`;
+    }
+  );
+}
+
+export function deprecateField(dbPath, { tableName, columnName, note = '' }) {
+  assertIdent(tableName, '表名');
+  assertIdent(columnName, '字段名');
+  if (L1_LOCKED_TABLES.has(tableName)) {
+    throw new Error(`拒绝废弃 L1 系统标准化锁死字段 "${tableName}.${columnName}"`);
+  }
+  return runGuardedMigration(
+    dbPath,
+    { op: 'deprecate_field', tableName, columnName, tier: 'deprecated', note },
+    (db) => {
+      const reg = db.prepare('SELECT * FROM schema_registry WHERE table_name=? AND column_name=?').get(tableName, columnName);
+      if (!reg) throw new Error(`未在 schema_registry 找到 "${tableName}.${columnName}"`);
+      if (reg.tier === 'L1_locked') throw new Error(`拒绝废弃 L1 锁死字段 "${tableName}.${columnName}"`);
+      const ts = nowIso8();
+      db.prepare(`
+        UPDATE schema_registry
+        SET status='deprecated', change_count=change_count+1, updated_at=?
+        WHERE table_name=? AND column_name=?
+      `).run(ts, tableName, columnName);
+      logTelemetry(db, { action: 'deprecate', tableName, columnName, queryText: note || 'soft deprecate', hitCount: 1 });
+      return `UPDATE schema_registry SET status='deprecated' WHERE table_name='${tableName}' AND column_name='${columnName}'`;
+    }
+  );
+}
+
+export function inspectSchema(db) {
+  const tables = db.prepare(`
+    SELECT name FROM sqlite_master
+    WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '%_fts%'
+    ORDER BY name
+  `).all().map((r) => r.name);
+
+  const registry = db.prepare('SELECT * FROM schema_registry ORDER BY tier, table_name, column_name').all();
+  const migrations = db.prepare('SELECT * FROM schema_migrations ORDER BY version DESC LIMIT 20').all();
+  const counts = {};
+  for (const t of tables) {
+    assertIdent(t, '表名');
+    counts[t] = db.prepare(`SELECT COUNT(*) AS c FROM "${t}"`).get().c;
+  }
+  return { tables, counts, registry, migrations };
+}
+
+export function computeFieldHealth(db) {
+  const since30d = new Date(Date.now() + 8 * 3600 * 1000 - 30 * 86400 * 1000).toISOString().slice(0, 10);
+  const regRows = db.prepare('SELECT * FROM schema_registry ORDER BY tier, table_name, column_name').all();
+
+  const telByField = new Map();
+  const telRows = db.prepare(`
+    SELECT
+      table_name,
+      column_name,
+      SUM(CASE WHEN action='search' THEN hit_count ELSE 0 END) AS search_hits_30d,
+      COUNT(*) AS total_events_30d,
+      COUNT(DISTINCT day) AS active_days_30d,
+      COUNT(DISTINCT CASE WHEN session_id IS NOT NULL THEN session_id END) AS sessions_30d,
+      SUM(CASE WHEN outcome='pass' THEN 1 ELSE 0 END) AS pass_cnt,
+      SUM(CASE WHEN outcome IS NOT NULL THEN 1 ELSE 0 END) AS judged_cnt
+    FROM query_telemetry
+    WHERE day >= ?
+    GROUP BY table_name, column_name
+  `).all(since30d);
+  for (const t of telRows) {
+    telByField.set(`${t.table_name}.${t.column_name}`, t);
+  }
+
+  // 采样每个业务/系统表的空值率，刷新实时稳定性
+  const fields = [];
+  for (const r of regRows) {
+    let nullRate = r.null_rate;
+    let totalRows = 0;
+    if (tableExists(db, r.table_name)) {
+      try {
+        const stat = db.prepare(`SELECT COUNT(*) AS n, SUM(CASE WHEN "${r.column_name}" IS NULL OR "${r.column_name}" = '' THEN 1 ELSE 0 END) AS nulls FROM "${r.table_name}"`).get();
+        totalRows = stat.n || 0;
+        nullRate = totalRows > 0 ? Number(((stat.nulls || 0) / totalRows).toFixed(3)) : 0;
+      } catch {}
+    }
+
+    const driftPenalty = Math.min(1, r.drift_rate || 0);
+    const changePenalty = Math.min(0.5, (r.change_count || 0) * 0.1);
+    const stability = Number(Math.max(0, 1 - (changePenalty + nullRate * 0.4 + driftPenalty * 0.5)).toFixed(3));
+
+    const tel = telByField.get(`${r.table_name}.${r.column_name}`) || {
+      search_hits_30d: 0,
+      total_events_30d: 0,
+      active_days_30d: 0,
+      sessions_30d: 0,
+      pass_cnt: 0,
+      judged_cnt: 0,
+    };
+
+    const usageFreq = Number((tel.active_days_30d / 30).toFixed(3));
+    const hitEfficacy = tel.judged_cnt > 0 ? Number((tel.pass_cnt / tel.judged_cnt).toFixed(3)) : null;
+
+    let verdict = '稳态运行';
+    let recommendation = '继续观测';
+    if (r.tier === 'L1_locked') {
+      verdict = '健康锁死';
+      recommendation = '系统标准化基石字段，不可修改';
+    } else if (r.status === 'deprecated') {
+      verdict = '已软废弃';
+      recommendation = '冷置观察期后随迁移归档';
+    } else if (r.tier === 'L3_exp') {
+      if (tel.search_hits_30d >= 10 && stability >= 0.88 && (hitEfficacy === null || hitEfficacy >= 0.75)) {
+        verdict = '达晋升线';
+        recommendation = '建议执行 fsj mem schema promote 升为 L2 自治字段';
+      } else if (stability < 0.6) {
+        verdict = '漂移告警';
+        recommendation = '空值或漂移过高，建议收敛枚举或与既有字段合并';
+      } else if (tel.search_hits_30d === 0 && tel.total_events_30d === 0) {
+        verdict = '待激活/冷置';
+        recommendation = '观察窗满 30 天仍零检索则软废弃';
+      } else {
+        verdict = '实验观测中';
+        recommendation = '继续积累检索与任务验收样本';
+      }
+    } else if (r.tier === 'L2_biz') {
+      if (stability < 0.7) {
+        verdict = '稳定性偏低';
+        recommendation = '检查空值率或字段语义拆分';
+      } else {
+        verdict = '专员自治健康';
+        recommendation = '维持本岗自治维护';
+      }
+    }
+
+    fields.push({
+      table_name: r.table_name,
+      column_name: r.column_name,
+      col_type: r.col_type,
+      tier: r.tier,
+      status: r.status,
+      total_rows: totalRows,
+      search_hits_30d: tel.search_hits_30d,
+      total_events_30d: tel.total_events_30d,
+      active_days_30d: tel.active_days_30d,
+      usage_freq_30d: usageFreq,
+      null_rate: nullRate,
+      stability_score: stability,
+      hit_efficacy: hitEfficacy,
+      verdict,
+      recommendation,
+    });
+  }
+
+  // 因果证伪率 + 压缩控熵统计
+  const cStat = db.prepare(`
+    SELECT
+      COUNT(*) AS total,
+      SUM(CASE WHEN status='hypothesis' THEN 1 ELSE 0 END) AS hypothesis,
+      SUM(CASE WHEN status='supported' THEN 1 ELSE 0 END) AS supported,
+      SUM(CASE WHEN status='validated' THEN 1 ELSE 0 END) AS validated,
+      SUM(CASE WHEN status='rejected' THEN 1 ELSE 0 END) AS rejected
+    FROM causal_relations
+  `).get();
+  const causalFalsificationRate = cStat.total > 0 ? Number(((cStat.rejected || 0) / cStat.total).toFixed(3)) : null;
+
+  const depCount = regRows.filter((r) => r.status === 'deprecated' || r.status === 'archived').length;
+  const nonL1Count = regRows.filter((r) => r.tier !== 'L1_locked').length;
+
+  return {
+    generated_at: nowIso8(),
+    summary: {
+      total_fields: regRows.length,
+      l1_locked: regRows.filter((r) => r.tier === 'L1_locked').length,
+      l2_biz: regRows.filter((r) => r.tier === 'L2_biz' && r.status === 'active').length,
+      l3_exp: regRows.filter((r) => r.tier === 'L3_exp' && r.status === 'active').length,
+      deprecated_or_archived: depCount,
+      entropy_pruned_ratio: nonL1Count > 0 ? Number((depCount / nonL1Count).toFixed(3)) : 0,
+      causal_total: cStat.total || 0,
+      causal_rejected: cStat.rejected || 0,
+      causal_falsification_rate: causalFalsificationRate,
+    },
+    fields,
+  };
+}
+
+export function addCausal(db, { agentId, source, target, relation = 'causes', confidence = 0.5, evidence = [], status = 'hypothesis' }) {
+  const ts = nowIso8();
+  const id = 'CAU-' + randomUUID().slice(0, 8);
+  const conf = Number(confidence);
+  if (Number.isNaN(conf) || conf < 0 || conf > 1) {
+    throw new Error('confidence 必须在 0.0 到 1.0 之间');
+  }
+  const allowed = new Set(['hypothesis', 'supported', 'validated', 'rejected']);
+  if (!allowed.has(status)) {
+    throw new Error(`非法因果状态 "${status}"：仅允许 ${[...allowed].join(' / ')}`);
+  }
+  db.prepare(`
+    INSERT INTO causal_relations (id, agent_id, source, target, relation, confidence, evidence, status, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(id, agentId, source, target, relation, conf, JSON.stringify(evidence), status, ts, ts);
+  logTelemetry(db, { action: 'write', tableName: 'causal_relations', columnName: 'status', queryText: `${id}:${status}`, hitCount: 1 });
+  return { id, agent_id: agentId, source, target, relation, confidence: conf, evidence, status, created_at: ts };
+}
+
+export function updateCausalStatus(db, { id, status, evidenceAppend = null }) {
+  const allowed = new Set(['hypothesis', 'supported', 'validated', 'rejected']);
+  if (!allowed.has(status)) {
+    throw new Error(`非法因果状态 "${status}"`);
+  }
+  const row = db.prepare('SELECT * FROM causal_relations WHERE id=?').get(id);
+  if (!row) throw new Error(`未找到因果记录 "${id}"`);
+  const ev = JSON.parse(row.evidence || '[]');
+  if (evidenceAppend) ev.push(evidenceAppend);
+  const ts = nowIso8();
+  db.prepare('UPDATE causal_relations SET status=?, evidence=?, updated_at=? WHERE id=?').run(status, JSON.stringify(ev), ts, id);
+  logTelemetry(db, { action: 'write', tableName: 'causal_relations', columnName: 'status', queryText: `${id}->${status}`, hitCount: 1 });
+  return { id, prev_status: row.status, status, evidence: ev, updated_at: ts };
+}

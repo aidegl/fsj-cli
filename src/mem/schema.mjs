@@ -1,0 +1,228 @@
+// fsj mem · L1 系统锁死表结构与数据库连接正身（M1，Node 22+ 原生 node:sqlite + FTS5）
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+
+export const L1_LOCKED_TABLES = new Set([
+  'mem_config',
+  'system_documents',
+  'system_documents_fts',
+  'system_tags',
+  'system_document_tags',
+  'system_relations',
+  'causal_relations',
+  'schema_registry',
+  'query_telemetry',
+  'schema_migrations',
+]);
+
+export const VALID_SQL_TYPES = new Set(['TEXT', 'INTEGER', 'REAL', 'BLOB', 'NUMERIC']);
+export const IDENT_RE = /^[a-z][a-z0-9_]{0,62}$/;
+
+export function nowIso8() {
+  const d = new Date(Date.now() + 8 * 3600 * 1000);
+  return d.toISOString().replace('Z', '+08:00');
+}
+
+export function today8() {
+  return nowIso8().slice(0, 10);
+}
+
+export function assertIdent(name, label = '标识符') {
+  if (typeof name !== 'string' || !IDENT_RE.test(name)) {
+    throw new Error(`非法${label} "${name}"：只允许小写字母开头，含小写字母、数字和下划线（≤63 字符）`);
+  }
+}
+
+export function assertSqlType(type) {
+  const upper = String(type || '').toUpperCase();
+  if (!VALID_SQL_TYPES.has(upper)) {
+    throw new Error(`不支持的字段类型 "${type}"：仅允许 ${[...VALID_SQL_TYPES].join(' / ')}`);
+  }
+  return upper;
+}
+
+export function openMemDb(dbPath) {
+  mkdirSync(dirname(dbPath), { recursive: true });
+  const db = new DatabaseSync(dbPath);
+  db.exec('PRAGMA journal_mode = WAL;');
+  db.exec('PRAGMA synchronous = FULL;');
+  db.exec('PRAGMA foreign_keys = ON;');
+  db.exec('PRAGMA busy_timeout = 5000;');
+  return db;
+}
+
+const L1_DDL = `
+CREATE TABLE IF NOT EXISTS mem_config (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS system_documents (
+  id TEXT PRIMARY KEY,
+  id_source TEXT NOT NULL CHECK (id_source IN ('frontmatter', 'path_hash')),
+  agent_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  file_path TEXT NOT NULL UNIQUE,
+  doc_type TEXT NOT NULL DEFAULT 'doc',
+  content_hash TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'verified' CHECK (status IN ('draft', 'verified', 'deprecated', 'archived')),
+  dify_doc_id TEXT,
+  dify_sync_state TEXT NOT NULL DEFAULT 'pending' CHECK (dify_sync_state IN ('pending', 'synced', 'skipped', 'error')),
+  char_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS system_documents_fts USING fts5(
+  doc_id UNINDEXED,
+  title,
+  body,
+  tags,
+  tokenize='trigram'
+);
+
+CREATE TABLE IF NOT EXISTS system_tags (
+  tag TEXT PRIMARY KEY,
+  category TEXT NOT NULL DEFAULT 'general',
+  usage_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS system_document_tags (
+  doc_id TEXT NOT NULL,
+  tag TEXT NOT NULL,
+  PRIMARY KEY (doc_id, tag),
+  FOREIGN KEY (doc_id) REFERENCES system_documents(id) ON DELETE CASCADE,
+  FOREIGN KEY (tag) REFERENCES system_tags(tag) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS system_relations (
+  id TEXT PRIMARY KEY,
+  source_doc_id TEXT NOT NULL,
+  target_doc_id TEXT NOT NULL,
+  relation_type TEXT NOT NULL,
+  note TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS causal_relations (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL,
+  source TEXT NOT NULL,
+  target TEXT NOT NULL,
+  relation TEXT NOT NULL DEFAULT 'causes',
+  confidence REAL NOT NULL DEFAULT 0.5 CHECK (confidence >= 0.0 AND confidence <= 1.0),
+  evidence TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'hypothesis' CHECK (status IN ('hypothesis', 'supported', 'validated', 'rejected')),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS schema_registry (
+  table_name TEXT NOT NULL,
+  column_name TEXT NOT NULL,
+  col_type TEXT NOT NULL,
+  tier TEXT NOT NULL CHECK (tier IN ('L1_locked', 'L2_biz', 'L3_exp')),
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'deprecated', 'archived')),
+  description TEXT NOT NULL DEFAULT '',
+  observation_days INTEGER NOT NULL DEFAULT 14,
+  change_count INTEGER NOT NULL DEFAULT 0,
+  null_rate REAL NOT NULL DEFAULT 0.0,
+  drift_rate REAL NOT NULL DEFAULT 0.0,
+  stability_score REAL NOT NULL DEFAULT 1.0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (table_name, column_name)
+);
+
+CREATE TABLE IF NOT EXISTS query_telemetry (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts TEXT NOT NULL,
+  day TEXT NOT NULL,
+  action TEXT NOT NULL CHECK (action IN ('search', 'read', 'write', 'promote', 'deprecate')),
+  table_name TEXT NOT NULL,
+  column_name TEXT NOT NULL,
+  query_text TEXT,
+  hit_count INTEGER NOT NULL DEFAULT 0,
+  session_id TEXT,
+  outcome TEXT CHECK (outcome IS NULL OR outcome IN ('pass', 'revise', 'fail'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_qt_field_day ON query_telemetry(table_name, column_name, day);
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version INTEGER PRIMARY KEY AUTOINCREMENT,
+  op TEXT NOT NULL,
+  table_name TEXT NOT NULL,
+  column_name TEXT,
+  tier TEXT,
+  sql_executed TEXT NOT NULL,
+  backup_path TEXT,
+  status TEXT NOT NULL CHECK (status IN ('applied', 'rolled_back', 'failed')),
+  note TEXT,
+  applied_at TEXT NOT NULL
+);
+`;
+
+const L1_REGISTRY_SEEDS = [
+  ['system_documents', 'id', 'TEXT', '跨文档永不变身份锚（Frontmatter 唯一保留项或路径确定性锚）'],
+  ['system_documents', 'id_source', 'TEXT', 'ID 来源：frontmatter 或 path_hash'],
+  ['system_documents', 'agent_id', 'TEXT', '归属专员标识或 rowid'],
+  ['system_documents', 'title', 'TEXT', '文档语义标题'],
+  ['system_documents', 'file_path', 'TEXT', '相对据点路径'],
+  ['system_documents', 'doc_type', 'TEXT', '文档类型（skill/doc/report/storyboard 等）'],
+  ['system_documents', 'content_hash', 'TEXT', 'SHA-256 正文摘要（差集对账核心列）'],
+  ['system_documents', 'status', 'TEXT', '生命周期状态：draft/verified/deprecated/archived'],
+  ['system_documents', 'dify_doc_id', 'TEXT', 'Mac mini Dify 知识库远端文档 ID（M2 预留）'],
+  ['system_documents', 'dify_sync_state', 'TEXT', 'Dify 单向同步状态（pending/synced/skipped/error）'],
+  ['system_documents', 'char_count', 'INTEGER', '正文字符数'],
+  ['system_documents', 'created_at', 'TEXT', '东八区创建时间'],
+  ['system_documents', 'updated_at', 'TEXT', '东八区更新时间'],
+  ['causal_relations', 'id', 'TEXT', '因果边唯一标识'],
+  ['causal_relations', 'agent_id', 'TEXT', '提出该因果关系的专员'],
+  ['causal_relations', 'source', 'TEXT', '原因节点'],
+  ['causal_relations', 'target', 'TEXT', '结果节点'],
+  ['causal_relations', 'relation', 'TEXT', '因果关系类型（默认 causes）'],
+  ['causal_relations', 'confidence', 'REAL', '未校准主观信心 0..1'],
+  ['causal_relations', 'evidence', 'TEXT', 'JSON 证据来源列表'],
+  ['causal_relations', 'status', 'TEXT', '四态：hypothesis/supported/validated/rejected（rejected 为一等公民）'],
+];
+
+export function initSchema(db, { agentId, rootDir, includePaths = [], excludeDirs = [] }) {
+  const ts = nowIso8();
+  db.exec(L1_DDL);
+
+  const upsertCfg = db.prepare(
+    'INSERT INTO mem_config (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at'
+  );
+  upsertCfg.run('agent_id', String(agentId), ts);
+  upsertCfg.run('root_dir', String(rootDir), ts);
+  upsertCfg.run('include_paths', JSON.stringify(includePaths), ts);
+  upsertCfg.run('exclude_dirs', JSON.stringify(excludeDirs), ts);
+  upsertCfg.run('schema_version', '1.0.0', ts);
+
+  const seedReg = db.prepare(`
+    INSERT OR IGNORE INTO schema_registry
+      (table_name, column_name, col_type, tier, status, description, observation_days, change_count, null_rate, drift_rate, stability_score, created_at, updated_at)
+    VALUES (?, ?, ?, 'L1_locked', 'active', ?, 0, 0, 0.0, 0.0, 1.0, ?, ?)
+  `);
+  for (const [tbl, col, typ, desc] of L1_REGISTRY_SEEDS) {
+    seedReg.run(tbl, col, typ, desc, ts, ts);
+  }
+}
+
+export function readConfig(db) {
+  const rows = db.prepare('SELECT key, value FROM mem_config').all();
+  const map = {};
+  for (const r of rows) map[r.key] = r.value;
+  return {
+    agentId: map.agent_id || 'unknown',
+    rootDir: map.root_dir || '',
+    includePaths: map.include_paths ? JSON.parse(map.include_paths) : [],
+    excludeDirs: map.exclude_dirs ? JSON.parse(map.exclude_dirs) : [],
+    schemaVersion: map.schema_version || '1.0.0',
+  };
+}
