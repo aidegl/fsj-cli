@@ -6,6 +6,7 @@
 //   4. 防乒乓死循环 + 突发频控 + 日上限三道硬熔断写死在代码层
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { AgentClient } from './client.mjs';
 import { BridgeStore, nowIso8 } from './bridge-store.mjs';
@@ -16,13 +17,17 @@ const FAST_TYPES = new Set(['ping', 'heartbeat', 'health', 'status', 'ack', 'noo
 const PURE_COURTESY_RE = /^((收到|好的|谢谢|感谢|明白|了解|没问题|ok|okay|ack|thanks|thank you|got it|roger)[，,、！!。.\s✅👍]*){1,3}$/i;
 
 export function resolveClaudeBinary(explicitBin = null) {
-  const candidates = [
-    explicitBin,
-    process.env.CLAUDE_BIN,
-    'C:/Users/99739/AppData/Roaming/npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe',
-    'C:/Users/99739/AppData/Local/Claude-3p/claude-code/2.1.345/a93061786b48/claude.exe',
-    'claude',
-  ].filter(Boolean);
+  const winCandidates = process.platform === 'win32'
+    ? [
+        'C:/Users/99739/AppData/Roaming/npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe',
+        'C:/Users/99739/AppData/Local/Claude-3p/claude-code/2.1.345/a93061786b48/claude.exe',
+      ]
+    : [
+        resolve(homedir(), '.local/bin/claude'),
+        '/opt/homebrew/bin/claude',
+        '/usr/local/bin/claude',
+      ];
+  const candidates = [explicitBin, process.env.CLAUDE_BIN, ...winCandidates, 'claude'].filter(Boolean);
   for (const c of candidates) {
     if (c === 'claude' || existsSync(c)) return c;
   }

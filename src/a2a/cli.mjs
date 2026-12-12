@@ -1,6 +1,7 @@
 // src/a2a/cli.mjs — fsj a2a CLI（send / status / bridge start|run|stop|status / circuit-reset）
 import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, openSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { homedir } from 'node:os';
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -10,7 +11,11 @@ import { A2AHookBridge } from './hook-bridge.mjs';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FSJ_CLI_ROOT = resolve(HERE, '../..');
 const DEFAULT_CFG = resolve(FSJ_CLI_ROOT, 'config/a2a.local.json');
-const RUNTIME_DIR = 'C:/temp/fsj-logs/a2a-bridge';
+const RUNTIME_DIR = process.env.FSJ_A2A_RUNTIME_DIR || (
+  process.platform === 'win32'
+    ? 'C:/temp/fsj-logs/a2a-bridge'
+    : resolve(homedir(), '.fsj/a2a-bridge')
+);
 
 function parseFlags(argv) {
   const flags = {};

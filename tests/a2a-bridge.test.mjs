@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 
 import { A2AHookBridge } from '../src/a2a/hook-bridge.mjs';
@@ -367,7 +368,8 @@ test('A2A-5: Gate 3 enforces daily hard LLM cap + tenant quota isolation while k
 });
 
 test('A2A-6: Global fsj a2a CLI binary exposes send/status/bridge/circuit-reset', () => {
-  const out = execFileSync(process.execPath, ['D:/Item/fsj-cli/bin/fsj.mjs', 'a2a', 'help'], { encoding: 'utf8' });
+  const fsjBin = fileURLToPath(new URL('../bin/fsj.mjs', import.meta.url));
+  const out = execFileSync(process.execPath, [fsjBin, 'a2a', 'help'], { encoding: 'utf8' });
   assert.match(out, /fsj a2a/);
   assert.match(out, /circuit-reset/);
   assert.match(out, /bridge start/);
