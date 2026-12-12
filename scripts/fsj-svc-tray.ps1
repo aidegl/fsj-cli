@@ -215,6 +215,25 @@ $xaml = @"
         </Setter.Value>
       </Setter>
     </Style>
+    <Style x:Key="LogActiveBtn" TargetType="Button" BasedOn="{StaticResource HudBtn}">
+      <Setter Property="Background" Value="#33C49776"/>
+      <Setter Property="BorderBrush" Value="#99C49776"/>
+      <Setter Property="Foreground" Value="$($theme.colors.accentGold)"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="bd" Property="Background" Value="#47C49776"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
     <Style x:Key="GhostLinkBtn" TargetType="Button">
       <Setter Property="Background" Value="Transparent"/>
       <Setter Property="Foreground" Value="$($theme.colors.textMuted)"/>
@@ -269,11 +288,11 @@ $xaml = @"
             <Ellipse x:Name="Halo2" Width="15" Height="15" Fill="$($theme.colors.lightGreenGlow)"/>
             <Ellipse x:Name="Dot2" Width="7" Height="7" Fill="$($theme.colors.lightGray)"/>
           </Grid>
-          <Grid Width="15" Height="15" Margin="0,0,7,0" ToolTip="ChatGPT :9222">
+          <Grid Width="15" Height="15" Margin="0,0,10,0" ToolTip="ChatGPT :9222">
             <Ellipse x:Name="Halo3" Width="15" Height="15" Fill="$($theme.colors.lightGreenGlow)"/>
             <Ellipse x:Name="Dot3" Width="7" Height="7" Fill="$($theme.colors.lightGray)"/>
           </Grid>
-          <Border Width="1" Height="14" Background="$($theme.colors.divider)" Margin="0,0,8,0"/>
+          <Border Width="1" Height="14" Background="$($theme.colors.divider)" Margin="0,0,6,0"/>
         </StackPanel>
         <!-- 右侧 A2A 计数 + 展开小三角 -->
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
@@ -325,11 +344,11 @@ $xaml = @"
           </DockPanel>
         </Border>
 
-        <!-- 可展开等宽 20 行日志抽屉（235px 深墨底） -->
-        <Border x:Name="LogDrawer" Visibility="Collapsed" Background="$($theme.colors.logBg)" BorderBrush="$($theme.colors.divider)" BorderThickness="0,1,0,0" Height="235" Padding="14,10,14,10">
+        <!-- 可展开等宽 20 行日志抽屉（235px 深墨底，底角 r=13 与面板圆角衔接） -->
+        <Border x:Name="LogDrawer" Visibility="Collapsed" Background="$($theme.colors.logBg)" BorderBrush="$($theme.colors.divider)" BorderThickness="0,1,0,0" CornerRadius="0,0,13,13" Height="235" Padding="14,10,14,10">
           <DockPanel LastChildFill="True">
             <DockPanel DockPanel.Dock="Top" LastChildFill="False" Margin="0,0,0,8">
-              <TextBlock x:Name="LogTitle" Text="· 最近 20 行日志" Foreground="$($theme.colors.textPrimary)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11.5" FontWeight="SemiBold" DockPanel.Dock="Left" VerticalAlignment="Center"/>
+              <TextBlock x:Name="LogTitle" Text="▾ 最近 20 行日志" Foreground="$($theme.colors.accentGold)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11.5" FontWeight="SemiBold" DockPanel.Dock="Left" VerticalAlignment="Center"/>
               <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
                 <Button x:Name="BtnCopyLog" Content="复制" Style="{StaticResource GhostLinkBtn}" Margin="0,0,4,0"/>
                 <Button x:Name="BtnCloseLog" Content="收起" Style="{StaticResource GhostLinkBtn}"/>
@@ -476,17 +495,19 @@ function Open-LogDrawer($svc) {
     $LogDrawer.Visibility = "Collapsed"
     $FooterBar.Visibility = "Visible"
     $script:openLogId = $null
+    if ($script:lastData) { Render-Rows $script:lastData }
     Snap-ToEdge $false
     return
   }
   $logRes = Invoke-ApiJson "GET" "/api/logs?name=$id&lines=20"
   $portTag = if ($svc.port) { " $($svc.port)" } else { "" }
-  $LogTitle.Text = "· $(ShortDisplayName $svc)$portTag · 最近 20 行日志"
+  $LogTitle.Text = "▾ $(ShortDisplayName $svc)$portTag · 最近 20 行日志"
   $lines = if ($logRes -and $logRes.lines) { @($logRes.lines) } else { @() }
   Set-ColoredLogLines $lines
   $FooterBar.Visibility = "Collapsed"
   $LogDrawer.Visibility = "Visible"
   $script:openLogId = $id
+  if ($script:lastData) { Render-Rows $script:lastData }
   Snap-ToEdge $false
 }
 
@@ -570,7 +591,8 @@ function Render-Rows($data) {
 
     $btnLog = New-Object System.Windows.Controls.Button
     $btnLog.Content = "日志"
-    $btnLog.Style = $win.FindResource("HudBtn")
+    $isLogActive = ($script:openLogId -eq $svcId -and $LogDrawer.Visibility -eq "Visible")
+    $btnLog.Style = $win.FindResource($(if ($isLogActive) { "LogActiveBtn" } else { "HudBtn" }))
     $btnLog.Tag = $svc
     $btnLog.Add_Click({
       param($sender, $e)
@@ -775,6 +797,7 @@ $BtnCloseLog.Add_Click({
   $LogDrawer.Visibility = "Collapsed"
   $FooterBar.Visibility = "Visible"
   $script:openLogId = $null
+  if ($script:lastData) { Render-Rows $script:lastData }
   Snap-ToEdge $false
 })
 $BtnCopyLog.Add_Click({
@@ -835,8 +858,11 @@ if ($isCapture) {
       }
       $CapsuleBorder.Visibility = "Collapsed"
       $PanelBorder.Visibility = "Visible"
+      $script:openLogId = "dac-api"
+      $FooterBar.Visibility = "Collapsed"
+      $LogDrawer.Visibility = "Visible"
       Apply-StatusData $mockAlert
-      $LogTitle.Text = "· 社区接口 8790 · 最近 20 行日志"
+      $LogTitle.Text = "▾ 社区接口 8790 · 最近 20 行日志"
       Set-ColoredLogLines @(
         "12:16:04 INF HTTP listening on :8790",
         "12:16:41 INF GET /api/health 200 4ms",
@@ -846,8 +872,6 @@ if ($isCapture) {
         "12:17:55 WRN guard waiting manual restart",
         "12:18:02 INF log tail stream attached"
       )
-      $FooterBar.Visibility = "Collapsed"
-      $LogDrawer.Visibility = "Visible"
       Save-VisualPng $PanelBorder $CaptureAlertLog
     }
     $win.Close()

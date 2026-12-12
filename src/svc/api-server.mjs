@@ -98,10 +98,11 @@ function renderHtmlPage() {
   button { height: 26px; padding: 0 10px; border-radius: 6px; background: var(--fsj-btn-bg); color: var(--fsj-text-secondary); border: 1px solid var(--fsj-border-card); font: 11.5px var(--fsj-font-sans); cursor: pointer; }
   button:hover { background: var(--fsj-btn-hover-bg); color: var(--fsj-text-primary); }
   button.gold { background: rgba(196,151,118,.2); border-color: rgba(196,151,118,.62); color: var(--fsj-text-primary); }
+  button.log-active { background: rgba(196,151,118,.2); border-color: rgba(196,151,118,.6); color: var(--fsj-accent-gold); }
   button.danger { background: rgba(207,91,78,.24); border-color: rgba(207,91,78,.5); color: var(--fsj-text-primary); }
   .foot { height: 41px; padding: 0 14px; border-top: 1px solid var(--fsj-border-divider); display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--fsj-text-muted); }
-  .drawer { background: var(--fsj-glass-log-bg); border-top: 1px solid var(--fsj-border-divider); height: 235px; padding: 10px 14px; display: none; flex-direction: column; }
-  .drawer-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-size: 11.5px; font-weight: 600; }
+  .drawer { background: var(--fsj-glass-log-bg); border-top: 1px solid var(--fsj-border-divider); border-radius: 0 0 13px 13px; height: 235px; padding: 10px 14px; display: none; flex-direction: column; }
+  .drawer-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-size: 11.5px; font-weight: 600; color: var(--fsj-accent-gold); }
   pre { flex: 1; margin: 0; font: 10.5px/1.6 var(--fsj-font-mono); color: var(--fsj-text-secondary); overflow: auto; white-space: pre; }
 </style>
 </head>
@@ -146,7 +147,7 @@ async function refresh() {
       '<div class="dot ' + s.light + '"></div>' +
       '<div class="meta"><div class="name-row"><span class="name">' + (NAMES[s.id] || s.label) + '</span>' + badge + '</div>' +
       '<div class="sub">' + pre + ' · ' + stat + '</div></div>' +
-      priBtn + '<button onclick="showLogs(\'' + s.id + '\')">日志</button></div>';
+      priBtn + '<button class="' + (openLog === s.id ? 'log-active' : '') + '" onclick="showLogs(\'' + s.id + '\')">日志</button></div>';
   }).join('');
 }
 async function act(action, id, btn) {
@@ -159,15 +160,17 @@ async function showLogs(id) {
   openLog = id;
   const r = await fetch('/api/logs?name=' + encodeURIComponent(id) + '&lines=20');
   const d = await r.json();
-  document.getElementById('logTitle').textContent = '· ' + (NAMES[id] || id) + ' · 最近 20 行日志';
+  document.getElementById('logTitle').textContent = '▾ ' + (NAMES[id] || id) + ' · 最近 20 行日志';
   document.getElementById('logs').textContent = d.lines.length ? d.lines.join('\\n') : '（暂无日志）';
   document.getElementById('foot').style.display = 'none';
   document.getElementById('drawer').style.display = 'flex';
+  refresh();
 }
 function closeLog() {
   openLog = null;
   document.getElementById('drawer').style.display = 'none';
   document.getElementById('foot').style.display = 'flex';
+  refresh();
 }
 refresh(); setInterval(refresh, 3000);
 </script>
