@@ -1,0 +1,460 @@
+// src/svc/manager.mjs — FSJ 全机统一服务台账、探活、启停、日志与自愈守护核心（0 LLM token，零外部依赖）
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+  unlinkSync,
+  openSync,
+  closeSync,
+  statSync,
+  appendFileSync,
+} from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createConnection } from 'node:net';
+import { spawn, execFileSync } from 'node:child_process';
+import { BridgeStore, nowIso8 } from '../a2a/bridge-store.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+export const FSJ_CLI_ROOT = resolve(HERE, '../..');
+export const DEFAULT_SERVICES_CONFIG = resolve(FSJ_CLI_ROOT, 'config/services.json');
+
+export function loadServicesConfig(configPath = null) {
+  const p = resolve(configPath || process.env.FSJ_SVC_CONFIG || DEFAULT_SERVICES_CONFIG);
+  if (!existsSync(p)) throw new Error(`未找到服务清单：${p}`);
+  const cfg = JSON.parse(readFileSync(p, 'utf8'));
+  const runtimeDir = resolve(cfg.runtimeDir || 'C:/temp/fsj-logs/svc');
+  mkdirSync(runtimeDir, { recursive: true });
+  return { path: p, runtimeDir, ...cfg };
+}
+
+function probeSingleHost(port, host, timeoutMs) {
+  return new Promise((ok) => {
+    const s = createConnection({ host, port }, () => { s.destroy(); ok(true); });
+    s.once('error', () => { s.destroy(); ok(false); });
+    s.setTimeout(timeoutMs, () => { s.destroy(); ok(false); });
+  });
+}
+
+export async function tcpProbe(port, host = null, timeoutMs = 1000) {
+  if (host) return probeSingleHost(port, host, timeoutMs);
+  // 同时兼容 IPv4 (127.0.0.1/0.0.0.0) 与 IPv6 (::1/::，如 Next.js 默认绑定)
+  const [v4, v6] = await Promise.all([
+    probeSingleHost(port, '127.0.0.1', timeoutMs),
+    probeSingleHost(port, '::1', timeoutMs),
+  ]);
+  return v4 || v6;
+}
+
+export function isPidAlive(pid) {
+  if (!pid || Number.isNaN(Number(pid))) return false;
+  try { process.kill(Number(pid), 0); return true; }
+  catch { return false; }
+}
+
+function readPidFile(pidFile) {
+  if (!pidFile || !existsSync(pidFile)) return null;
+  try {
+    const n = Number(readFileSync(pidFile, 'utf8').trim());
+    return Number.isFinite(n) && n > 0 ? n : null;
+  } catch { return null; }
+}
+
+// 单次轻量 PowerShell 批量查监听端口 PID 与进程启动时间（避免逐个服务多次拉起子进程）
+export function batchInspectWindowsPids({ ports = [], pids = [] } = {}) {
+  const result = { byPort: {}, byPid: {} };
+  if (process.platform !== 'win32') return result;
+  const cleanPorts = [...new Set(ports.filter((p) => Number.isInteger(p) && p > 0))];
+  const cleanPids = [...new Set(pids.filter((p) => Number.isInteger(p) && p > 0))];
+  if (!cleanPorts.length && !cleanPids.length) return result;
+
+  const psScript = `
+$ErrorActionPreference = 'SilentlyContinue'
+$portMap = @{}
+$pidSet = New-Object System.Collections.Generic.HashSet[int]
+${cleanPids.length ? `${cleanPids.join(',')} | ForEach-Object { [void]$pidSet.Add([int]$_) }` : ''}
+${cleanPorts.length ? `
+$conns = Get-NetTCPConnection -State Listen -LocalPort ${cleanPorts.join(',')}
+foreach ($c in $conns) {
+  if ($c.OwningProcess -gt 0 -and -not $portMap.ContainsKey([string]$c.LocalPort)) {
+    $portMap[[string]$c.LocalPort] = [int]$c.OwningProcess
+    [void]$pidSet.Add([int]$c.OwningProcess)
+  }
+}
+` : ''}
+$procMap = @{}
+foreach ($p in $pidSet) {
+  $pr = Get-Process -Id $p
+  if ($pr) {
+    $st = $null
+    try { $st = [int][Math]::Floor((New-TimeSpan -Start $pr.StartTime -End (Get-Date)).TotalSeconds) } catch {}
+    $procMap[[string]$p] = @{ pid = [int]$p; name = $pr.ProcessName; uptime_s = $st; mem_mb = [Math]::Round($pr.WorkingSet64 / 1MB, 1) }
+  }
+}
+@{ byPort = $portMap; byPid = $procMap } | ConvertTo-Json -Depth 4 -Compress
+`;
+  try {
+    const out = execFileSync('powershell', ['-NoProfile', '-Command', psScript], {
+      encoding: 'utf8',
+      timeout: 5000,
+      windowsHide: true,
+    }).trim();
+    if (out) {
+      const parsed = JSON.parse(out);
+      return { byPort: parsed.byPort || {}, byPid: parsed.byPid || {} };
+    }
+  } catch {}
+  return result;
+}
+
+export function manualStopFlagPath(runtimeDir, svcId) {
+  return resolve(runtimeDir, `manual-stop-${svcId}.flag`);
+}
+
+export function isManuallyStopped(runtimeDir, svcId) {
+  return existsSync(manualStopFlagPath(runtimeDir, svcId));
+}
+
+export function markManualStop(runtimeDir, svcId) {
+  mkdirSync(runtimeDir, { recursive: true });
+  writeFileSync(manualStopFlagPath(runtimeDir, svcId), nowIso8() + '\n', 'utf8');
+}
+
+export function clearManualStop(runtimeDir, svcId) {
+  const f = manualStopFlagPath(runtimeDir, svcId);
+  if (existsSync(f)) {
+    try { unlinkSync(f); } catch {}
+  }
+}
+
+// 锁文件防并发双开（支持超时与死 PID 自动回收）
+export function acquireLock(lockPath, staleMs = 90_000) {
+  mkdirSync(dirname(lockPath), { recursive: true });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = openSync(lockPath, 'wx');
+      writeFileSync(fd, JSON.stringify({ pid: process.pid, at: nowIso8(), ts: Date.now() }), 'utf8');
+      closeSync(fd);
+      return () => { try { unlinkSync(lockPath); } catch {} };
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+      try {
+        const raw = JSON.parse(readFileSync(lockPath, 'utf8'));
+        const expired = Date.now() - Number(raw.ts || 0) > staleMs;
+        if (expired || !isPidAlive(raw.pid)) {
+          unlinkSync(lockPath);
+          continue;
+        }
+        return null; // 确实有活着的守护进程正在跑
+      } catch {
+        try { unlinkSync(lockPath); } catch {}
+      }
+    }
+  }
+  return null;
+}
+
+function readA2AMetrics(svc) {
+  if (!svc.bridgeDb || !existsSync(svc.bridgeDb)) {
+    return {
+      llm_calls: 0,
+      max_daily_calls: svc.maxDailyCalls || 30,
+      fast_path_calls: 0,
+      blocked_calls: 0,
+      broken_count: 0,
+      broken_convs: [],
+      daily_exhausted: false,
+      cost_usd: 0,
+    };
+  }
+  const st = new BridgeStore(svc.bridgeDb, {
+    maxTurns: svc.maxTurns || 6,
+    maxDailyCalls: svc.maxDailyCalls || 30,
+  });
+  try {
+    const snap = st.getStatusSnapshot();
+    const q = snap.today_quotas.find((x) => x.tenant_id === 'internal') || snap.today_quotas[0] || {
+      llm_calls: 0, fast_path_calls: 0, blocked_calls: 0, total_cost_usd: 0,
+    };
+    const limit = snap.limits.maxDailyCalls || 30;
+    return {
+      llm_calls: q.llm_calls || 0,
+      max_daily_calls: limit,
+      fast_path_calls: q.fast_path_calls || 0,
+      blocked_calls: q.blocked_calls || 0,
+      broken_count: snap.broken_conversations.length,
+      broken_convs: snap.broken_conversations.map((c) => ({ conv_id: c.conv_id, reason: c.broken_reason })),
+      daily_exhausted: (q.llm_calls || 0) >= limit,
+      cost_usd: Number(q.total_cost_usd || 0),
+    };
+  } finally {
+    st.close();
+  }
+}
+
+export async function getAllStatus({ configPath = null, probePortFn = tcpProbe, inspectPidsFn = batchInspectWindowsPids } = {}) {
+  const cfg = loadServicesConfig(configPath);
+  const ports = cfg.services.map((s) => s.port).filter(Boolean);
+  const filePids = cfg.services.map((s) => readPidFile(s.pidFile)).filter(Boolean);
+
+  // 先完成极速非阻塞 TCP 探活（~3ms），再批量查进程 PID/时长，避免同步子进程阻塞事件循环导致探活误超时
+  const portStates = await Promise.all(cfg.services.map(async (s) => (s.port ? await probePortFn(s.port) : null)));
+  const pidMeta = await Promise.resolve(inspectPidsFn({ ports, pids: filePids }));
+
+  const items = [];
+  let a2aSummary = { llm_calls: 0, max_daily_calls: 30, broken_count: 0, daily_exhausted: false };
+
+  for (let i = 0; i < cfg.services.length; i++) {
+    const s = cfg.services[i];
+    const manualStop = isManuallyStopped(cfg.runtimeDir, s.id);
+    let running = false;
+    let pid = null;
+    let light = 'red'; // green | yellow | red
+    let detail = '';
+    let extra = null;
+
+    if (s.kind === 'a2a_bridge') {
+      const fpid = readPidFile(s.pidFile);
+      running = isPidAlive(fpid);
+      pid = running ? fpid : null;
+      const m = readA2AMetrics(s);
+      a2aSummary = m;
+      extra = m;
+      if (!running) {
+        light = 'red';
+        detail = manualStop ? '已手动停止' : '桥进程未运行';
+      } else if (m.broken_count > 0 || m.daily_exhausted) {
+        light = 'yellow';
+        detail = m.daily_exhausted
+          ? `日限流已触顶 ${m.llm_calls}/${m.max_daily_calls}`
+          : `${m.broken_count} 个会话熔断待重置`;
+      } else {
+        light = 'green';
+        detail = `SSE 在线 · 唤醒 ${m.llm_calls}/${m.max_daily_calls}`;
+      }
+    } else {
+      running = Boolean(portStates[i]);
+      pid = running ? (pidMeta.byPort?.[String(s.port)] || null) : null;
+      light = running ? 'green' : 'red';
+      detail = running ? `端口 :${s.port} 在线` : (manualStop ? '已手动停止' : `端口 :${s.port} 未监听`);
+    }
+
+    const pInfo = pid ? (pidMeta.byPid?.[String(pid)] || null) : null;
+    items.push({
+      id: s.id,
+      label: s.label,
+      short_label: s.shortLabel || s.id,
+      kind: s.kind,
+      port: s.port,
+      running,
+      light,
+      manual_stopped: manualStop,
+      auto_restart: Boolean(s.autoRestart),
+      pid,
+      uptime_s: pInfo?.uptime_s ?? null,
+      mem_mb: pInfo?.mem_mb ?? null,
+      log_file: s.logFile || null,
+      detail,
+      extra,
+    });
+  }
+
+  const healthyCount = items.filter((x) => x.light === 'green').length;
+  const warnCount = items.filter((x) => x.light === 'yellow').length;
+  const downCount = items.filter((x) => x.light === 'red').length;
+
+  return {
+    ts: nowIso8(),
+    summary: {
+      total: items.length,
+      healthy: healthyCount,
+      warning: warnCount,
+      down: downCount,
+      overall: downCount > 0 ? 'red' : warnCount > 0 ? 'yellow' : 'green',
+      a2a_wake_text: `${a2aSummary.llm_calls}/${a2aSummary.max_daily_calls}`,
+      a2a_broken_count: a2aSummary.broken_count,
+    },
+    services: items,
+  };
+}
+
+function findService(cfg, id) {
+  const s = cfg.services.find((x) => x.id === id);
+  if (!s) throw new Error(`未知服务 "${id}"（可选：${cfg.services.map((x) => x.id).join(', ')}）`);
+  return s;
+}
+
+export async function startService(svcId, { configPath = null, waitMs = 6000 } = {}) {
+  const cfg = loadServicesConfig(configPath);
+  const s = findService(cfg, svcId);
+  clearManualStop(cfg.runtimeDir, s.id);
+
+  // 幂等检查：已运行则跳过
+  const cur = (await getAllStatus({ configPath })).services.find((x) => x.id === s.id);
+  if (cur?.running) {
+    return { ok: true, id: s.id, action: 'start', already_running: true, pid: cur.pid };
+  }
+
+  const lockPath = resolve(cfg.runtimeDir, `start-${s.id}.lock`);
+  const release = acquireLock(lockPath, 30_000);
+  if (!release) {
+    return { ok: false, id: s.id, action: 'start', note: '已有并发启动锁持有中，跳过重复拉起' };
+  }
+
+  try {
+    if (s.kind === 'a2a_bridge') {
+      const fsjEntry = resolve(FSJ_CLI_ROOT, 'bin/fsj.mjs');
+      const args = [
+        fsjEntry, 'a2a', 'bridge', 'start',
+        '--agent', s.agentId || 'win-main',
+        '--max-turns', String(s.maxTurns || 6),
+        '--max-daily', String(s.maxDailyCalls || 30),
+      ];
+      if (s.memDb && existsSync(s.memDb)) args.push('--mem-db', s.memDb);
+      execFileSync(process.execPath, args, { encoding: 'utf8', timeout: 15000, windowsHide: true });
+    } else if (s.kind === 'chrome_cdp') {
+      if (s.logFile) {
+        mkdirSync(dirname(s.logFile), { recursive: true });
+        appendFileSync(s.logFile, `[${nowIso8()}] fsj svc start chrome-cdp\n`, 'utf8');
+      }
+      const child = spawn(s.startCmd, s.startArgs || [], {
+        cwd: s.cwd || undefined,
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: false,
+      });
+      child.unref();
+    } else {
+      if (s.logFile) mkdirSync(dirname(s.logFile), { recursive: true });
+      const child = spawn(s.startCmd, s.startArgs || [], {
+        cwd: s.cwd || undefined,
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      child.unref();
+    }
+
+    // 等待探活确认就绪
+    const deadline = Date.now() + waitMs;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 400));
+      const now = (await getAllStatus({ configPath })).services.find((x) => x.id === s.id);
+      if (now?.running) {
+        return { ok: true, id: s.id, action: 'start', started: true, pid: now.pid };
+      }
+    }
+    return { ok: false, id: s.id, action: 'start', started: false, note: `已拉起但 ${waitMs}ms 内未检测到就绪，请查日志` };
+  } finally {
+    release();
+  }
+}
+
+export async function stopService(svcId, { configPath = null, manual = true } = {}) {
+  const cfg = loadServicesConfig(configPath);
+  const s = findService(cfg, svcId);
+  if (manual) markManualStop(cfg.runtimeDir, s.id);
+
+  if (s.kind === 'a2a_bridge') {
+    const fsjEntry = resolve(FSJ_CLI_ROOT, 'bin/fsj.mjs');
+    execFileSync(process.execPath, [fsjEntry, 'a2a', 'bridge', 'stop', '--agent', s.agentId || 'win-main'], {
+      encoding: 'utf8', timeout: 10000, windowsHide: true,
+    });
+    return { ok: true, id: s.id, action: 'stop', manual_stopped: manual };
+  }
+
+  if (s.kind === 'chrome_cdp') {
+    // 精准只杀带 chrome-cdp-profile 的 Chrome 进程，绝不碰用户日常 Chrome
+    const marker = s.profileMarker || 'chrome-cdp-profile';
+    if (process.platform === 'win32') {
+      const ps = `Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -like '*${marker}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
+      try { execFileSync('powershell', ['-NoProfile', '-Command', ps], { timeout: 8000, windowsHide: true }); } catch {}
+    }
+    if (s.logFile) {
+      mkdirSync(dirname(s.logFile), { recursive: true });
+      appendFileSync(s.logFile, `[${nowIso8()}] fsj svc stop chrome-cdp\n`, 'utf8');
+    }
+    return { ok: true, id: s.id, action: 'stop', manual_stopped: manual };
+  }
+
+  // tcp_service (dac-web / dac-api): 查监听端口 PID 并连同 cmd 树一起停掉
+  const meta = batchInspectWindowsPids({ ports: [s.port] });
+  const pid = meta.byPort?.[String(s.port)];
+  if (pid && process.platform === 'win32') {
+    try { execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { timeout: 8000, windowsHide: true }); } catch {}
+  }
+  return { ok: true, id: s.id, action: 'stop', stopped_pid: pid || null, manual_stopped: manual };
+}
+
+export async function restartService(svcId, { configPath = null } = {}) {
+  await stopService(svcId, { configPath, manual: false });
+  await new Promise((r) => setTimeout(r, 600));
+  const res = await startService(svcId, { configPath });
+  return { ...res, action: 'restart' };
+}
+
+export function readServiceLogs(svcId, { configPath = null, lines = 20 } = {}) {
+  const cfg = loadServicesConfig(configPath);
+  const s = findService(cfg, svcId);
+  if (!s.logFile || !existsSync(s.logFile)) {
+    return { id: s.id, log_file: s.logFile || null, exists: false, lines: [] };
+  }
+  const st = statSync(s.logFile);
+  // 大日志只读尾部最多 64KB，防撑爆内存
+  const raw = readFileSync(s.logFile, 'utf8');
+  const tail = raw.length > 65536 ? raw.slice(-65536) : raw;
+  const arr = tail.split(/\r?\n/).filter((l, idx, a) => !(idx === a.length - 1 && l === ''));
+  return {
+    id: s.id,
+    log_file: s.logFile,
+    exists: true,
+    size_bytes: st.size,
+    lines: arr.slice(-Math.max(1, Math.min(200, Number(lines) || 20))),
+  };
+}
+
+// 统一自愈守护（锁文件防双开 + 跳过手动停止项 + 崩溃自动拉起 + 0 LLM token）
+export async function runWatchdog({
+  configPath = null,
+  dryRun = false,
+  getStatusFn = getAllStatus,
+  startFn = startService,
+} = {}) {
+  const cfg = loadServicesConfig(configPath);
+  const lockPath = resolve(cfg.runtimeDir, 'watchdog.lock');
+  const release = acquireLock(lockPath, 90_000);
+  if (!release) {
+    return { ok: true, skipped_locked: true, ts: nowIso8(), actions: [] };
+  }
+
+  const actions = [];
+  const logFile = resolve(cfg.runtimeDir, 'watchdog.log');
+  try {
+    const status = await getStatusFn({ configPath });
+    for (const svc of status.services) {
+      if (svc.running) {
+        actions.push({ id: svc.id, state: svc.light, action: 'noop_healthy' });
+        continue;
+      }
+      if (!svc.auto_restart) {
+        actions.push({ id: svc.id, state: 'red', action: 'skip_auto_restart_disabled' });
+        continue;
+      }
+      if (svc.manual_stopped) {
+        actions.push({ id: svc.id, state: 'red', action: 'skip_manual_stopped' });
+        continue;
+      }
+      if (dryRun) {
+        actions.push({ id: svc.id, state: 'red', action: 'would_restart' });
+        continue;
+      }
+      const res = await startFn(svc.id, { configPath });
+      actions.push({ id: svc.id, state: res.ok ? 'recovered' : 'restart_failed', action: 'auto_restarted', ok: res.ok, pid: res.pid || null, note: res.note || '' });
+      appendFileSync(logFile, `[${nowIso8()}] auto_restart ${svc.id} ok=${res.ok} pid=${res.pid || '-'}\n`, 'utf8');
+    }
+    return { ok: true, skipped_locked: false, ts: nowIso8(), actions };
+  } finally {
+    release();
+  }
+}

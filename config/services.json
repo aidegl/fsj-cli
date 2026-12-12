@@ -1,0 +1,73 @@
+{
+  "version": "1.0.0",
+  "runtimeDir": "C:/temp/fsj-logs/svc",
+  "apiPort": 8799,
+  "pollIntervalMs": 3000,
+  "services": [
+    {
+      "id": "a2a-bridge",
+      "label": "A2A 事件唤醒桥",
+      "shortLabel": "A2A",
+      "kind": "a2a_bridge",
+      "agentId": "win-main",
+      "port": null,
+      "pidFile": "C:/temp/fsj-logs/a2a-bridge/win-main.pid",
+      "logFile": "C:/temp/fsj-logs/a2a-bridge/win-main.log",
+      "bridgeDb": "C:/temp/fsj-logs/a2a-bridge/win-main-bridge.db",
+      "memDb": "D:/Item/fsj4/agents/108/052·xiaofeng/workspace/project/mem-pilot-061/memory.db",
+      "maxTurns": 6,
+      "maxDailyCalls": 30,
+      "autoRestart": true,
+      "description": "零轮询 SSE 跨信箱事件唤醒桥（含三道防烧钱硬熔断）"
+    },
+    {
+      "id": "dac-web",
+      "label": "东城社区网页",
+      "shortLabel": "WEB",
+      "kind": "tcp_service",
+      "port": 3000,
+      "httpCheckPath": "/",
+      "logFile": "D:/Item/dongcheng-ai-community/logs/dac-web.log",
+      "startCmd": "cmd",
+      "startArgs": ["/c", "D:\\Item\\dongcheng-ai-community\\scripts\\dac-web-bg.cmd"],
+      "cwd": "D:/Item/dongcheng-ai-community/apps/web",
+      "autoRestart": true,
+      "description": "Next.js 生产前端（本机 :3000 / 公网 100000whys.cn）"
+    },
+    {
+      "id": "dac-api",
+      "label": "东城社区接口",
+      "shortLabel": "API",
+      "kind": "tcp_service",
+      "port": 8790,
+      "httpCheckPath": "/api/v1/hello",
+      "logFile": "D:/Item/dongcheng-ai-community/logs/dac-server.log",
+      "startCmd": "cmd",
+      "startArgs": ["/c", "D:\\Item\\dongcheng-ai-community\\scripts\\dac-server-bg.cmd"],
+      "cwd": "D:/Item/dongcheng-ai-community",
+      "autoRestart": true,
+      "description": "Fastify 业务与 SQLite 账本后端（:8790）"
+    },
+    {
+      "id": "chrome-cdp",
+      "label": "ChatGPT 通道窗",
+      "shortLabel": "GPT",
+      "kind": "chrome_cdp",
+      "port": 9222,
+      "httpCheckPath": "/json/version",
+      "logFile": "C:/temp/fsj-logs/svc/chrome-cdp.log",
+      "profileMarker": "chrome-cdp-profile",
+      "startCmd": "C:/Program Files/Google/Chrome/Application/chrome.exe",
+      "startArgs": [
+        "--user-data-dir=C:/temp/chrome-cdp-profile",
+        "--remote-debugging-port=9222",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--app=https://chatgpt.com/"
+      ],
+      "cwd": "C:/Program Files/Google/Chrome/Application",
+      "autoRestart": true,
+      "description": "独立 CDP Chrome 9222 窗口（供 /web-chatgpt 双向读写）"
+    }
+  ]
+}

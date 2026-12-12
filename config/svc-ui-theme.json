@@ -1,0 +1,35 @@
+{
+  "name": "sishi-yaji-hud-v1",
+  "note": "默认四时雅集深墨宣纸极简令牌；拿到 061 令狐霜视觉规范稿后直接按图 1:1 替换本文件色值/圆角/字号即可",
+  "colors": {
+    "capsuleBg": "#F2231A11",
+    "capsuleBorder": "#59E3BC6D",
+    "panelBg": "#FA1D160F",
+    "panelBorder": "#66B7A88D",
+    "rowBg": "#FF2A2118",
+    "rowBorder": "#33B7A88D",
+    "logBg": "#FF14100B",
+    "textPrimary": "#FFFBF1DB",
+    "textSecondary": "#FFB7A88D",
+    "textMuted": "#FF8C7B65",
+    "accentGold": "#FFE3BC6D",
+    "btnBg": "#FF34291E",
+    "btnHover": "#FF473828",
+    "btnDangerBg": "#FF5B2D20",
+    "btnDangerHover": "#FF7A3B28",
+    "lightGreen": "#FF52C47F",
+    "lightYellow": "#FFE3BC6D",
+    "lightRed": "#FFE05A47",
+    "lightGray": "#FF7A7368"
+  },
+  "metrics": {
+    "capsuleWidth": 176,
+    "capsuleHeight": 36,
+    "capsuleRadius": 18,
+    "dotSize": 10,
+    "panelWidth": 420,
+    "panelRadius": 12,
+    "fontFamily": "Microsoft YaHei UI",
+    "monoFamily": "Cascadia Mono, Consolas"
+  }
+}

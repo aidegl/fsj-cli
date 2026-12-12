@@ -1,0 +1,238 @@
+// src/svc/cli.mjs — fsj svc 统一服务管理、自愈守护与悬浮红绿灯入口 CLI
+import { existsSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { spawn } from 'node:child_process';
+import {
+  FSJ_CLI_ROOT,
+  getAllStatus,
+  isPidAlive,
+  loadServicesConfig,
+  readServiceLogs,
+  restartService,
+  runWatchdog,
+  startService,
+  stopService,
+  tcpProbe,
+} from './manager.mjs';
+import { startSvcApiServer } from './api-server.mjs';
+
+function parseFlags(argv) {
+  const flags = {};
+  const positional = [];
+  for (let i = 0; i < argv.length; i++) {
+    const tok = argv[i];
+    if (tok.startsWith('--')) {
+      const key = tok.slice(2);
+      const next = argv[i + 1];
+      if (next !== undefined && !next.startsWith('--')) {
+        flags[key] = next;
+        i++;
+      } else {
+        flags[key] = true;
+      }
+    } else {
+      positional.push(tok);
+    }
+  }
+  return { flags, positional };
+}
+
+function fmtUptime(s) {
+  if (s === null || s === undefined) return '-';
+  if (s >= 3600) return `${Math.floor(s / 3600)}h${Math.floor((s % 3600) / 60)}m`;
+  if (s >= 60) return `${Math.floor(s / 60)}m${s % 60}s`;
+  return `${s}s`;
+}
+
+function lightIcon(light) {
+  return light === 'green' ? '🟢' : light === 'yellow' ? '🟡' : '🔴';
+}
+
+function printUsage() {
+  console.log([
+    'fsj svc — 全机统一服务台账、自愈守护与桌面悬浮红绿灯 CLI（0 LLM token）',
+    '',
+    '用法：',
+    '  fsj svc status                    查看 4 个核心服务实时状态、端口/PID 与 A2A 唤醒数',
+    '  fsj svc start <name>              启动指定服务（幂等，自动清除手动停止标记）',
+    '  fsj svc stop <name>               停止指定服务（记手动停止标记，守护不强拉）',
+    '  fsj svc restart <name>            重启指定服务',
+    '  fsj svc logs <name> [--lines 20]  查看服务最近 N 行日志',
+    '  fsj svc watchdog [--dry-run]      执行一次统一自愈巡检（锁文件防双开）',
+    '  fsj svc api start|run|stop        管理本机 127.0.0.1:8799 状态接口',
+    '  fsj svc ui start|stop             启动/关闭桌面极轻悬浮红绿灯小条',
+    '  (均支持 --json 与 --config <services.json>)',
+  ].join('\n'));
+}
+
+export async function run(rawArgs, { json = false } = {}) {
+  const { flags, positional } = parseFlags(rawArgs);
+  const [sub, target] = positional;
+  const configPath = flags.config ? resolve(flags.config) : null;
+  const emit = (obj, textFn) => {
+    if (json || flags.json) console.log(JSON.stringify(obj, null, 2));
+    else console.log(textFn(obj));
+  };
+
+  if (!sub || sub === 'help' || flags.help) {
+    printUsage();
+    return;
+  }
+
+  if (sub === 'status') {
+    const res = await getAllStatus({ configPath });
+    emit(res, (r) => {
+      const s = r.summary;
+      const lines = [
+        `【fsj svc status】总览 ${lightIcon(s.overall)} 正常 ${s.healthy}/${s.total}｜告警 ${s.warning}｜停止 ${s.down}｜A2A 今日唤醒 ${s.a2a_wake_text}`,
+      ];
+      for (const it of r.services) {
+        lines.push(
+          `${lightIcon(it.light)} ${it.id.padEnd(11)} ${it.label}｜${it.port ? ':' + it.port : 'SSE'}｜PID ${it.pid || '-'}｜时长 ${fmtUptime(it.uptime_s)}｜${it.detail}`
+        );
+      }
+      return lines.join('\n');
+    });
+    return;
+  }
+
+  if (sub === 'start') {
+    if (!target) throw new Error('用法：fsj svc start <service_id>');
+    const res = await startService(target, { configPath });
+    emit(res, (r) => `【fsj svc start】${r.ok ? '✓' : '✘'} ${r.id}${r.already_running ? '（已在运行）' : ''} PID=${r.pid || '-'}${r.note ? ' · ' + r.note : ''}`);
+    return;
+  }
+
+  if (sub === 'stop') {
+    if (!target) throw new Error('用法：fsj svc stop <service_id>');
+    const res = await stopService(target, { configPath, manual: true });
+    emit(res, (r) => `【fsj svc stop】✓ ${r.id} 已停止（已标手动停止，守护不强拉）`);
+    return;
+  }
+
+  if (sub === 'restart') {
+    if (!target) throw new Error('用法：fsj svc restart <service_id>');
+    const res = await restartService(target, { configPath });
+    emit(res, (r) => `【fsj svc restart】${r.ok ? '✓' : '✘'} ${r.id} PID=${r.pid || '-'}${r.note ? ' · ' + r.note : ''}`);
+    return;
+  }
+
+  if (sub === 'logs') {
+    if (!target) throw new Error('用法：fsj svc logs <service_id> [--lines 20]');
+    const res = readServiceLogs(target, { configPath, lines: flags.lines ? Number(flags.lines) : 20 });
+    emit(res, (r) =>
+      `【fsj svc logs ${r.id}】${r.log_file || '无日志文件'}（最近 ${r.lines.length} 行）\n` +
+      (r.lines.length ? r.lines.join('\n') : '（暂无日志）')
+    );
+    return;
+  }
+
+  if (sub === 'watchdog') {
+    const res = await runWatchdog({ configPath, dryRun: Boolean(flags['dry-run']) });
+    emit(res, (r) => {
+      if (r.skipped_locked) return '【fsj svc watchdog】已有巡检进程持有锁，本次跳过防双开';
+      return `【fsj svc watchdog】巡检完成（${r.ts}）\n` +
+        r.actions.map((a) => `- ${a.id}: ${a.action} (${a.state})`).join('\n');
+    });
+    return;
+  }
+
+  if (sub === 'api') {
+    const cfg = loadServicesConfig(configPath);
+    const port = Number(flags.port || cfg.apiPort || 8799);
+    const pidFile = resolve(cfg.runtimeDir, 'svc-api.pid');
+    const logFile = resolve(cfg.runtimeDir, 'svc-api.log');
+
+    if (target === 'run') {
+      writeFileSync(pidFile, String(process.pid), 'utf8');
+      const { url } = await startSvcApiServer({ configPath, port });
+      console.error(`[fsj-svc-api] listening on ${url}`);
+      process.on('SIGINT', () => { try { unlinkSync(pidFile); } catch {} process.exit(0); });
+      process.on('SIGTERM', () => { try { unlinkSync(pidFile); } catch {} process.exit(0); });
+      await new Promise(() => {});
+      return;
+    }
+
+    if (target === 'start') {
+      if (await tcpProbe(port)) {
+        emit({ ok: true, already_running: true, port, url: `http://127.0.0.1:${port}` }, (o) => `【fsj svc api】已在运行 ${o.url}`);
+        return;
+      }
+      const fsjEntry = resolve(FSJ_CLI_ROOT, 'bin/fsj.mjs');
+      const args = [fsjEntry, 'svc', 'api', 'run', '--port', String(port)];
+      if (configPath) args.push('--config', configPath);
+      const fd = openSync(logFile, 'a');
+      const child = spawn(process.execPath, args, { detached: true, stdio: ['ignore', fd, fd], windowsHide: true });
+      child.unref();
+      writeFileSync(pidFile, String(child.pid), 'utf8');
+      for (let i = 0; i < 15; i++) {
+        await new Promise((r) => setTimeout(r, 200));
+        if (await tcpProbe(port)) break;
+      }
+      emit({ ok: true, pid: child.pid, port, url: `http://127.0.0.1:${port}` }, (o) => `【fsj svc api】✓ 已启动 ${o.url} (PID=${o.pid})`);
+      return;
+    }
+
+    if (target === 'stop') {
+      let pid = null;
+      try { pid = Number(readFileSync(pidFile, 'utf8').trim()); } catch {}
+      if (pid && isPidAlive(pid)) {
+        try { process.kill(pid, 'SIGTERM'); } catch {}
+      }
+      try { unlinkSync(pidFile); } catch {}
+      emit({ ok: true, stopped_pid: pid || null }, (o) => `【fsj svc api】✓ 已停止 (PID=${o.stopped_pid || '-'})`);
+      return;
+    }
+
+    throw new Error('用法：fsj svc api start | run | stop');
+  }
+
+  if (sub === 'ui') {
+    const cfg = loadServicesConfig(configPath);
+    const uiPidFile = resolve(cfg.runtimeDir, 'svc-ui.pid');
+    const ps1Path = resolve(FSJ_CLI_ROOT, 'scripts/fsj-svc-tray.ps1');
+
+    if (target === 'start') {
+      // 确保本地 API 在跑
+      const port = Number(cfg.apiPort || 8799);
+      if (!(await tcpProbe(port))) {
+        await run(['api', 'start', ...(configPath ? ['--config', configPath] : [])], { json: true });
+      }
+      let existing = null;
+      try { existing = Number(readFileSync(uiPidFile, 'utf8').trim()); } catch {}
+      if (existing && isPidAlive(existing)) {
+        emit({ ok: true, already_running: true, pid: existing }, (o) => `【fsj svc ui】悬浮红绿灯已在运行 (PID=${o.pid})`);
+        return;
+      }
+      // 用 PowerShell Start-Process -WindowStyle Hidden -PassThru 拉起原生 WPF 悬浮窗：
+      // 脱离父进程存活、零黑框闪烁、返回真实 GUI 进程 PID（直接 Node detached spawn powershell 在 Win 5.1 下会因无控制台直接退出）
+      const psCmd = `$p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-STA','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File','${ps1Path.replace(/'/g, "''")}','-ApiUrl','http://127.0.0.1:${port}') -WindowStyle Hidden -PassThru; $p.Id`;
+      const { execFileSync } = await import('node:child_process');
+      const pidStr = execFileSync('powershell', ['-NoProfile', '-Command', psCmd], {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 10000,
+      }).trim();
+      const uiPid = Number(pidStr);
+      if (!uiPid || Number.isNaN(uiPid)) throw new Error(`启动悬浮窗失败：未获得有效 PID（${pidStr}）`);
+      writeFileSync(uiPidFile, String(uiPid), 'utf8');
+      emit({ ok: true, pid: uiPid, apiUrl: `http://127.0.0.1:${port}` }, (o) => `【fsj svc ui】✓ 桌面悬浮红绿灯小条已启动 (PID=${o.pid})`);
+      return;
+    }
+
+    if (target === 'stop') {
+      let pid = null;
+      try { pid = Number(readFileSync(uiPidFile, 'utf8').trim()); } catch {}
+      if (pid && isPidAlive(pid)) {
+        try { process.kill(pid, 'SIGTERM'); } catch {}
+      }
+      try { unlinkSync(uiPidFile); } catch {}
+      emit({ ok: true, stopped_pid: pid || null }, (o) => `【fsj svc ui】✓ 已关闭悬浮窗 (PID=${o.stopped_pid || '-'})`);
+      return;
+    }
+
+    throw new Error('用法：fsj svc ui start | stop');
+  }
+
+  throw new Error(`未知 svc 子命令 "${sub}"，运行 fsj svc help 查看用法`);
+}
