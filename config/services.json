@@ -69,5 +69,13 @@
       "autoRestart": true,
       "description": "独立 CDP Chrome 9222 窗口（供 /web-chatgpt 双向读写）"
     }
+  ],
+  "memAgents": [
+    {
+      "id": "061",
+      "label": "061 令狐霜",
+      "role": "视觉与动效席",
+      "dbPath": "D:/Item/fsj4/agents/108/061·linghushuang/workspace/memory/memory.db"
+    }
   ]
 }

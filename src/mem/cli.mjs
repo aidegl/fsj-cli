@@ -9,8 +9,12 @@ import {
   createBizTable,
   deprecateField,
   inspectSchema,
+  listFieldAliases,
+  migrateSchemaV2,
   promoteField,
+  resolveCanonicalKey,
   updateCausalStatus,
+  upsertFieldAlias,
 } from './governance.mjs';
 import {
   importMjLedger,
@@ -202,33 +206,81 @@ export async function run(rawArgs, { json = false } = {}) {
         const s = r.summary;
         const m2 = s.m2_progress;
         const lines = [
-          `【mem schema health】字段总计 ${s.total_fields}（L1锁死 ${s.l1_locked} / L2自治 ${s.l2_biz} / L3实验 ${s.l3_exp} / 已废弃 ${s.deprecated_or_archived}）`,
-          `控熵裁剪率：${(s.entropy_pruned_ratio * 100).toFixed(1)}%｜因果边：${s.causal_total}（已证伪 ${s.causal_rejected}，证伪率 ${s.causal_falsification_rate === null ? '—' : (s.causal_falsification_rate * 100).toFixed(1) + '%'}）`,
+          `【mem schema health】控熵总分 ${s.entropy_score}/100｜Schema 规范度 ${s.schema_norm_pct}%｜均置信度 ${(s.avg_confidence * 100).toFixed(1)}%`,
+          `字段总计 ${s.total_fields}（L1锁死 ${s.l1_locked} / L2自治 ${s.l2_biz} / L3实验 ${s.l3_exp} / 已废弃 ${s.deprecated_or_archived}）｜同义映射 ${s.alias_count} 条`,
+          `搜索策略熵：H=${s.search_strategies.shannon_entropy}（归一 ${s.search_strategies.shannon_norm}，共 ${s.search_strategies.total} 次：fts5=${s.search_strategies.fts5} / short=${s.search_strategies.short_like} / l2=${s.search_strategies.l2_sql} / dify=${s.search_strategies.dify}）`,
+          `因果边：${s.causal_total}（已验证 ${s.causal_validated} / 已证伪 ${s.causal_rejected}，证伪率 ${s.causal_falsification_rate === null ? '—' : (s.causal_falsification_rate * 100).toFixed(1) + '%'}）`,
           `M2 进度：真实检索 ${m2.search_runs}/${m2.search_target}｜已证伪因果 ${m2.causal_rejected}/${m2.causal_rejected_target}｜Dify 单向同步 ${m2.dify_verified_synced}/${m2.dify_verified_total} verified`,
         ];
         for (const f of r.fields) {
-          lines.push(`- ${f.table_name}.${f.column_name} [${f.tier}] 检索=${f.search_hits_30d} 活跃天=${f.active_days_30d} 稳定=${(f.stability_score * 100).toFixed(0)}% → ${f.verdict}`);
+          lines.push(`- ${f.table_name}.${f.column_name} [${f.tier}/${f.origin}${f.canonical_key ? ' -> ' + f.canonical_key : ''}] 置信=${(f.confidence * 100).toFixed(0)}% 检索=${f.search_hits_30d} → ${f.verdict}`);
         }
         return lines.join('\n');
       });
       return;
     }
 
+    if (action === 'migrate') {
+      const res = migrateSchemaV2(dbPath);
+      emit(res, (r) => `【mem schema migrate】✓ 已无损升级至 Schema v2.0.0（origin/immutable/confidence/field_aliases/strategy，备份：${r.backupPath}）`);
+      return;
+    }
+
+    if (action === 'alias') {
+      const subAct = restPos[1] || 'list';
+      if (subAct === 'list') {
+        const db = openMemDb(dbPath);
+        const rows = listFieldAliases(db, { canonicalKey: flags.canonical || null, sourceSystem: flags.source || null });
+        db.close();
+        emit({ count: rows.length, aliases: rows }, (r) =>
+          `【mem schema alias list】共 ${r.count} 条同义映射\n` +
+          r.aliases.map((a) => `- ${a.canonical_key}  <--  ${a.source_system}:${a.raw_name}${a.table_hint ? ' (' + a.table_hint + ')' : ''}`).join('\n')
+        );
+        return;
+      }
+      if (subAct === 'add') {
+        if (!flags.canonical || !flags.source || !flags.raw) {
+          throw new Error('用法：fsj mem schema alias add --db <path> --canonical <标准键> --source <来源系统> --raw <原字段名> [--table "..."] [--note "..."]');
+        }
+        const res = upsertFieldAlias(dbPath, {
+          canonicalKey: flags.canonical,
+          sourceSystem: flags.source,
+          rawName: flags.raw,
+          tableHint: flags.table || '',
+          note: flags.note || '',
+        });
+        emit(res, (r) => `【mem schema alias add】✓ ${r.note}（已备份至 ${r.backupPath}）`);
+        return;
+      }
+      if (subAct === 'resolve') {
+        if (!flags.raw) throw new Error('用法：fsj mem schema alias resolve --db <path> --raw <原字段名> [--source <来源系统>]');
+        const db = openMemDb(dbPath);
+        const ck = resolveCanonicalKey(db, { sourceSystem: flags.source || null, rawName: flags.raw });
+        db.close();
+        emit({ raw_name: flags.raw, source_system: flags.source || null, canonical_key: ck }, (r) =>
+          `【mem schema alias resolve】${r.source_system ? r.source_system + ':' : ''}${r.raw_name} -> ${r.canonical_key || '（未映射）'}`
+        );
+        return;
+      }
+      throw new Error(`未知 alias 动词 "${subAct}"：支持 list | add | resolve`);
+    }
+
     if (action === 'create-table') {
-      if (!flags.table || !flags.cols) throw new Error('用法：fsj mem schema create-table --db <path> --table <name> --cols "col1:TEXT,col2:INTEGER" [--desc "..."]');
+      if (!flags.table || !flags.cols) throw new Error('用法：fsj mem schema create-table --db <path> --table <name> --cols "col1:TEXT,col2:INTEGER" [--origin agent_custom|org_std|hap_auto] [--desc "..."]');
       const cols = String(flags.cols).split(',').map((s) => s.trim()).filter(Boolean);
-      const res = createBizTable(dbPath, { tableName: flags.table, columns: cols, description: flags.desc || '' });
+      const res = createBizTable(dbPath, { tableName: flags.table, columns: cols, description: flags.desc || '', origin: flags.origin || 'agent_custom' });
       emit(res, (r) => `【mem schema create-table】✓ 已建业务表 ${r.tableName}（已备份至 ${r.backupPath}）`);
       return;
     }
 
     if (action === 'add-field') {
-      if (!flags.table || !flags.name) throw new Error('用法：fsj mem schema add-field --db <path> --table <t> --name <col> [--type TEXT] [--tier exp|biz] [--desc "..."]');
+      if (!flags.table || !flags.name) throw new Error('用法：fsj mem schema add-field --db <path> --table <t> --name <col> [--type TEXT] [--tier exp|biz] [--origin agent_custom|org_std|hap_auto] [--desc "..."]');
       const res = addField(dbPath, {
         tableName: flags.table,
         columnName: flags.name,
         colType: flags.type || 'TEXT',
         tier: flags.tier || 'exp',
+        origin: flags.origin || 'agent_custom',
         description: flags.desc || '',
         observationDays: flags.days ? Number(flags.days) : 14,
       });

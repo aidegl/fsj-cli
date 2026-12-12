@@ -12,6 +12,7 @@ import {
   stopService,
 } from './manager.mjs';
 import { BridgeStore } from '../a2a/bridge-store.mjs';
+import { readAgentMemOverview } from '../mem/overview.mjs';
 
 const THEME_PATH = resolve(FSJ_CLI_ROOT, 'config/svc-ui-theme.json');
 
@@ -187,6 +188,34 @@ export function startSvcApiServer({ configPath = null, port = null } = {}) {
   let cachedStatus = null;
   let cachedAt = 0;
   let inflightRefresh = null;
+  const memOverviewCache = new Map(); // agentId -> { data, ts }
+
+  function getMemAgentsList() {
+    const curCfg = loadServicesConfig(configPath);
+    const list = Array.isArray(curCfg.memAgents) ? curCfg.memAgents : [];
+    return list.map((a) => ({
+      id: String(a.id),
+      label: String(a.label || a.id),
+      role: String(a.role || ''),
+      db_path: resolve(a.dbPath),
+      exists: existsSync(resolve(a.dbPath)),
+    }));
+  }
+
+  function getMemOverviewCached(agentKey, { force = false } = {}) {
+    const agents = getMemAgentsList();
+    const target = agentKey ? agents.find((a) => a.id === agentKey) : agents[0];
+    if (!target) {
+      return { ok: false, error: `未配置记忆观测专员 "${agentKey || ''}"`, available: agents.map((a) => a.id) };
+    }
+    const cached = memOverviewCache.get(target.id);
+    if (!force && cached && Date.now() - cached.ts < 5000) {
+      return cached.data;
+    }
+    const data = readAgentMemOverview({ id: target.id, label: target.label, dbPath: target.db_path });
+    memOverviewCache.set(target.id, { data, ts: Date.now() });
+    return data;
+  }
 
   function triggerRefresh() {
     if (inflightRefresh) return inflightRefresh;
@@ -232,6 +261,19 @@ export function startSvcApiServer({ configPath = null, port = null } = {}) {
         // SWR 策略：立刻返回内存缓存（<1ms），若已过 2.5s 在后台静默刷新
         if (Date.now() - cachedAt > 2500) triggerRefresh().catch(() => {});
         sendJson(res, 200, cachedStatus);
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/mem/agents') {
+        sendJson(res, 200, { ok: true, agents: getMemAgentsList() });
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/mem/overview') {
+        const agentKey = url.searchParams.get('agent') || '';
+        const force = url.searchParams.get('fresh') === '1';
+        const data = getMemOverviewCached(agentKey, { force });
+        sendJson(res, data.ok ? 200 : 404, data);
         return;
       }
 

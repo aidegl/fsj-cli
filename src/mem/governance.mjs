@@ -4,8 +4,12 @@ import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
   L1_LOCKED_TABLES,
+  DEFAULT_FIELD_ALIASES,
+  VALID_STRATEGIES,
   assertIdent,
+  assertOrigin,
   assertSqlType,
+  ensureV2Governance,
   nowIso8,
   today8,
   openMemDb,
@@ -33,13 +37,76 @@ function getTableColumns(db, tableName) {
   return db.prepare(`PRAGMA table_info("${tableName}")`).all();
 }
 
-export function logTelemetry(db, { action, tableName, columnName, queryText = null, hitCount = 1, sessionId = null, outcome = null }) {
+export function logTelemetry(db, { action, tableName, columnName, queryText = null, hitCount = 1, sessionId = null, outcome = null, strategy = null }) {
   const ts = nowIso8();
   const day = ts.slice(0, 10);
-  db.prepare(`
-    INSERT INTO query_telemetry (ts, day, action, table_name, column_name, query_text, hit_count, session_id, outcome)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(ts, day, action, tableName, columnName, queryText, hitCount, sessionId, outcome);
+  const cols = db.prepare('PRAGMA table_info("query_telemetry")').all().map((c) => c.name);
+  const cleanStrategy = strategy && VALID_STRATEGIES.has(strategy) ? strategy : null;
+  if (cols.includes('strategy')) {
+    db.prepare(`
+      INSERT INTO query_telemetry (ts, day, action, table_name, column_name, strategy, query_text, hit_count, session_id, outcome)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(ts, day, action, tableName, columnName, cleanStrategy, queryText, hitCount, sessionId, outcome);
+  } else {
+    db.prepare(`
+      INSERT INTO query_telemetry (ts, day, action, table_name, column_name, query_text, hit_count, session_id, outcome)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(ts, day, action, tableName, columnName, queryText, hitCount, sessionId, outcome);
+  }
+}
+
+export function migrateSchemaV2(dbPath) {
+  return runGuardedMigration(
+    dbPath,
+    { op: 'migrate_v2_governance', tableName: 'schema_registry', tier: 'L1_locked', note: '补齐 origin/immutable/confidence/field_aliases/query_telemetry.strategy（无损）' },
+    (db) => {
+      ensureV2Governance(db);
+      return 'ensureV2Governance(origin, immutable, confidence, field_aliases, query_telemetry.strategy)';
+    }
+  );
+}
+
+export function listFieldAliases(db, { canonicalKey = null, sourceSystem = null } = {}) {
+  if (!tableExists(db, 'field_aliases')) {
+    return DEFAULT_FIELD_ALIASES
+      .map(([ck, src, raw, hint, note]) => ({ canonical_key: ck, source_system: src, raw_name: raw, table_hint: hint, note }))
+      .filter((r) => (!canonicalKey || r.canonical_key === canonicalKey) && (!sourceSystem || r.source_system === sourceSystem));
+  }
+  const where = [];
+  const params = [];
+  if (canonicalKey) { where.push('canonical_key = ?'); params.push(canonicalKey); }
+  if (sourceSystem) { where.push('source_system = ?'); params.push(sourceSystem); }
+  const sql = `SELECT * FROM field_aliases ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY canonical_key, source_system, raw_name`;
+  return db.prepare(sql).all(...params);
+}
+
+export function upsertFieldAlias(dbPath, { canonicalKey, sourceSystem, rawName, tableHint = '', note = '' }) {
+  assertIdent(canonicalKey, '标准键 canonical_key');
+  assertIdent(sourceSystem, '来源系统 source_system');
+  if (!rawName || !String(rawName).trim()) throw new Error('raw_name 不能为空');
+  return runGuardedMigration(
+    dbPath,
+    { op: 'upsert_alias', tableName: 'field_aliases', columnName: canonicalKey, tier: 'L1_locked', note: `${sourceSystem}:${rawName} -> ${canonicalKey}` },
+    (db) => {
+      ensureV2Governance(db);
+      const ts = nowIso8();
+      db.prepare(`
+        INSERT INTO field_aliases (canonical_key, source_system, raw_name, table_hint, note, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(source_system, raw_name) DO UPDATE SET
+          canonical_key = excluded.canonical_key,
+          table_hint = excluded.table_hint,
+          note = excluded.note
+      `).run(canonicalKey, sourceSystem, String(rawName).trim(), String(tableHint || ''), String(note || ''), ts);
+      return `UPSERT field_aliases (${sourceSystem}:${rawName} -> ${canonicalKey})`;
+    }
+  );
+}
+
+export function resolveCanonicalKey(db, { sourceSystem = null, rawName }) {
+  const aliases = listFieldAliases(db, sourceSystem ? { sourceSystem } : {});
+  const exact = aliases.find((a) => a.raw_name === rawName && (!sourceSystem || a.source_system === sourceSystem));
+  return exact ? exact.canonical_key : null;
 }
 
 // 执行受保护 DDL：先备份 → 执行 → PRAGMA integrity_check → 失败自动从备份还原
@@ -82,8 +149,9 @@ function runGuardedMigration(dbPath, { op, tableName, columnName = null, tier = 
   }
 }
 
-export function createBizTable(dbPath, { tableName, columns, description = '' }) {
+export function createBizTable(dbPath, { tableName, columns, description = '', origin = 'agent_custom' }) {
   assertIdent(tableName, '业务表名');
+  const cleanOrigin = assertOrigin(origin);
   if (L1_LOCKED_TABLES.has(tableName) || tableName.startsWith('system_')) {
     throw new Error(`拒绝建表 "${tableName}"：system_* 与 L1 系统表名受保护，专员业务表请使用领域名（如 mj_jobs / scene_builds）`);
   }
@@ -116,27 +184,29 @@ export function createBizTable(dbPath, { tableName, columns, description = '' })
       }
       const sql = `CREATE TABLE "${tableName}" (${colDefs.join(', ')});`;
       db.exec(sql);
+      ensureV2Governance(db);
       const ts = nowIso8();
       const ins = db.prepare(`
         INSERT OR REPLACE INTO schema_registry
-          (table_name, column_name, col_type, tier, status, description, observation_days, change_count, null_rate, drift_rate, stability_score, created_at, updated_at)
-        VALUES (?, ?, ?, ?, 'active', ?, ?, 0, 0.0, 0.0, 1.0, ?, ?)
+          (table_name, column_name, col_type, tier, origin, immutable, confidence, status, description, observation_days, change_count, null_rate, drift_rate, stability_score, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 0, 0.5, 'active', ?, ?, 0, 0.0, 0.0, 1.0, ?, ?)
       `);
-      if (!hasId) ins.run(tableName, 'id', 'TEXT', 'L2_biz', '业务行主键', 0, ts, ts);
+      if (!hasId) ins.run(tableName, 'id', 'TEXT', 'L2_biz', cleanOrigin, '业务行主键', 0, ts, ts);
       for (const c of parsedCols) {
-        ins.run(tableName, c.name, c.type, c.tier, c.desc || description, c.tier === 'L3_exp' ? 14 : 0, ts, ts);
+        ins.run(tableName, c.name, c.type, c.tier, cleanOrigin, c.desc || description, c.tier === 'L3_exp' ? 14 : 0, ts, ts);
       }
-      ins.run(tableName, 'created_at', 'TEXT', 'L2_biz', '创建时间', 0, ts, ts);
-      ins.run(tableName, 'updated_at', 'TEXT', 'L2_biz', '更新时间', 0, ts, ts);
+      ins.run(tableName, 'created_at', 'TEXT', 'L2_biz', cleanOrigin, '创建时间', 0, ts, ts);
+      ins.run(tableName, 'updated_at', 'TEXT', 'L2_biz', cleanOrigin, '更新时间', 0, ts, ts);
       return sql;
     }
   );
 }
 
-export function addField(dbPath, { tableName, columnName, colType = 'TEXT', tier = 'exp', description = '', observationDays = 14 }) {
+export function addField(dbPath, { tableName, columnName, colType = 'TEXT', tier = 'exp', origin = 'agent_custom', description = '', observationDays = 14 }) {
   assertIdent(tableName, '表名');
   assertIdent(columnName, '字段名');
   const sqlType = assertSqlType(colType);
+  const cleanOrigin = assertOrigin(origin);
 
   if (L1_LOCKED_TABLES.has(tableName) || tableName.startsWith('system_')) {
     throw new Error(`拒绝修改 L1 锁死表 "${tableName}"：系统标准化表结构不可由专员扩列（请建专员业务表或走 052 架构升级）`);
@@ -161,14 +231,15 @@ export function addField(dbPath, { tableName, columnName, colType = 'TEXT', tier
       if (existing.some((c) => c.name === columnName)) {
         throw new Error(`字段 "${tableName}.${columnName}" 已存在，禁止重复添加或直接覆写类型`);
       }
+      ensureV2Governance(db);
       const sql = `ALTER TABLE "${tableName}" ADD COLUMN "${columnName}" ${sqlType};`;
       db.exec(sql);
       const ts = nowIso8();
       db.prepare(`
         INSERT INTO schema_registry
-          (table_name, column_name, col_type, tier, status, description, observation_days, change_count, null_rate, drift_rate, stability_score, created_at, updated_at)
-        VALUES (?, ?, ?, ?, 'active', ?, ?, 0, 0.0, 0.0, 1.0, ?, ?)
-      `).run(tableName, columnName, sqlType, normalizedTier, description, normalizedTier === 'L3_exp' ? observationDays : 0, ts, ts);
+          (table_name, column_name, col_type, tier, origin, immutable, confidence, status, description, observation_days, change_count, null_rate, drift_rate, stability_score, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 0, 0.5, 'active', ?, ?, 0, 0.0, 0.0, 1.0, ?, ?)
+      `).run(tableName, columnName, sqlType, normalizedTier, cleanOrigin, description, normalizedTier === 'L3_exp' ? observationDays : 0, ts, ts);
       return sql;
     }
   );
@@ -243,9 +314,76 @@ export function inspectSchema(db) {
   return { tables, counts, registry, migrations };
 }
 
-export function computeFieldHealth(db) {
+export function computeSearchStrategies(db) {
+  const counts = { fts5: 0, short_like: 0, l2_sql: 0, tree_path: 0, dify: 0 };
+  const qtCols = db.prepare('PRAGMA table_info("query_telemetry")').all().map((c) => c.name);
+  const hasStrategy = qtCols.includes('strategy');
+
+  // 对单次 search 事件去重（documents 搜索会同时记 id + title 两条，按 id/ts/table 归并或过滤 id 重复行）
+  const rows = db.prepare(`
+    SELECT table_name, column_name, query_text, ${hasStrategy ? 'strategy' : 'NULL AS strategy'}
+    FROM query_telemetry
+    WHERE action = 'search' AND NOT (table_name = 'system_documents' AND column_name = 'id')
+  `).all();
+
+  for (const r of rows) {
+    let strat = r.strategy;
+    if (!strat || !VALID_STRATEGIES.has(strat)) {
+      if (r.column_name === 'exp_dify_chunk_score' || String(r.query_text || '').startsWith('dify:')) strat = 'dify';
+      else if (r.table_name !== 'system_documents') strat = 'l2_sql';
+      else if (String(r.query_text || '').trim().length <= 2) strat = 'short_like';
+      else strat = 'fts5';
+    }
+    counts[strat] = (counts[strat] || 0) + 1;
+  }
+
+  const total = Object.values(counts).reduce((a, b) => a + b, 0);
+  let entropy = 0;
+  let activeKinds = 0;
+  if (total > 0) {
+    for (const c of Object.values(counts)) {
+      if (c > 0) {
+        activeKinds += 1;
+        const p = c / total;
+        entropy -= p * Math.log2(p);
+      }
+    }
+  }
+  const maxEntropy = Math.log2(Object.keys(counts).length); // log2(5) ≈ 2.3219
+  const norm = maxEntropy > 0 ? Number((entropy / maxEntropy).toFixed(3)) : 0;
+  return {
+    ...counts,
+    total,
+    active_kinds: activeKinds,
+    shannon_entropy: Number(entropy.toFixed(3)),
+    shannon_norm: norm,
+  };
+}
+
+export function computeFieldHealth(db, { readOnly = false } = {}) {
   const since30d = new Date(Date.now() + 8 * 3600 * 1000 - 30 * 86400 * 1000).toISOString().slice(0, 10);
   const regRows = db.prepare('SELECT * FROM schema_registry ORDER BY tier, table_name, column_name').all();
+  const aliases = listFieldAliases(db);
+  const aliasByTableCol = new Map();
+  const aliasByRawNonGeneric = new Map();
+  const GENERIC_COL_NAMES = new Set(['id', 'status', 'title', 'created_at', 'updated_at', 'note', 'description']);
+  for (const a of aliases) {
+    if (a.table_hint) aliasByTableCol.set(`${a.table_hint}.${a.raw_name}`, a.canonical_key);
+    if (!GENERIC_COL_NAMES.has(a.raw_name) && !aliasByRawNonGeneric.has(a.raw_name)) {
+      aliasByRawNonGeneric.set(a.raw_name, a.canonical_key);
+    }
+  }
+
+  // 因果统计提前算，供字段置信度公式实算使用
+  const causalRows = db.prepare('SELECT id, source, target, relation, confidence, evidence, status, created_at, updated_at FROM causal_relations ORDER BY updated_at DESC').all();
+  const cStat = {
+    total: causalRows.length,
+    hypothesis: causalRows.filter((c) => c.status === 'hypothesis').length,
+    supported: causalRows.filter((c) => c.status === 'supported').length,
+    validated: causalRows.filter((c) => c.status === 'validated').length,
+    rejected: causalRows.filter((c) => c.status === 'rejected').length,
+  };
+  const causalFalsificationRate = cStat.total > 0 ? Number((cStat.rejected / cStat.total).toFixed(3)) : null;
 
   const telByField = new Map();
   const telRows = db.prepare(`
@@ -266,7 +404,13 @@ export function computeFieldHealth(db) {
     telByField.set(`${t.table_name}.${t.column_name}`, t);
   }
 
-  // 采样每个业务/系统表的空值率，刷新实时稳定性
+  const regCols = db.prepare('PRAGMA table_info("schema_registry")').all().map((c) => c.name);
+  const canPersistConf = !readOnly && regCols.includes('confidence');
+  const updConfStmt = canPersistConf
+    ? db.prepare('UPDATE schema_registry SET confidence = ?, null_rate = ?, stability_score = ? WHERE table_name = ? AND column_name = ?')
+    : null;
+
+  // 采样每个业务/系统表的空值率，实算四性置信度与稳定性
   const fields = [];
   for (const r of regRows) {
     let nullRate = r.null_rate;
@@ -294,6 +438,33 @@ export function computeFieldHealth(db) {
 
     const usageFreq = Number((tel.active_days_30d / 30).toFixed(3));
     const hitEfficacy = tel.judged_cnt > 0 ? Number((tel.pass_cnt / tel.judged_cnt).toFixed(3)) : null;
+
+    // 置信度硬公式（禁主观打分）：0.4×非空填充率 + 0.3×30日查询命中率 + 0.3×(1-因果证伪率)
+    const nonNullRate = totalRows > 0 ? Math.max(0, 1 - nullRate) : (r.tier === 'L1_locked' ? 1 : 0.5);
+    const effectiveHits = r.tier === 'L1_locked'
+      ? Math.max(tel.search_hits_30d, tel.total_events_30d)
+      : tel.search_hits_30d;
+    const hitRate30d = Math.min(1, effectiveHits / 10);
+    // 字段关联因果证伪率：若因果边明确提及该字段则取字段级证伪率；否则 L1 根基字段为 0，L2/L3 按全局证伪率折算参考
+    const relatedCausal = causalRows.filter((c) =>
+      `${c.source} ${c.target} ${c.evidence}`.includes(r.column_name)
+    );
+    const fieldFalsificationRate = relatedCausal.length > 0
+      ? relatedCausal.filter((c) => c.status === 'rejected').length / relatedCausal.length
+      : (r.tier === 'L1_locked' ? 0 : (causalFalsificationRate || 0) * 0.25);
+    const confidence = Number(Math.max(0, Math.min(1,
+      0.4 * nonNullRate + 0.3 * hitRate30d + 0.3 * (1 - fieldFalsificationRate)
+    )).toFixed(3));
+
+    if (updConfStmt) {
+      try { updConfStmt.run(confidence, nullRate, stability, r.table_name, r.column_name); } catch {}
+    }
+
+    const origin = r.origin || (r.tier === 'L1_locked' ? 'org_std' : 'agent_custom');
+    const immutable = r.immutable !== undefined ? Boolean(r.immutable) : (r.tier === 'L1_locked');
+    const canonicalKey = aliasByTableCol.get(`${r.table_name}.${r.column_name}`)
+      || aliasByRawNonGeneric.get(r.column_name)
+      || null;
 
     let verdict = '稳态运行';
     let recommendation = '继续观测';
@@ -332,6 +503,15 @@ export function computeFieldHealth(db) {
       column_name: r.column_name,
       col_type: r.col_type,
       tier: r.tier,
+      origin,
+      immutable,
+      canonical_key: canonicalKey,
+      confidence,
+      confidence_breakdown: {
+        non_null_rate: Number(nonNullRate.toFixed(3)),
+        hit_rate_30d: Number(hitRate30d.toFixed(3)),
+        falsification_rate: Number(fieldFalsificationRate.toFixed(3)),
+      },
       status: r.status,
       total_rows: totalRows,
       search_hits_30d: tel.search_hits_30d,
@@ -346,20 +526,34 @@ export function computeFieldHealth(db) {
     });
   }
 
-  // 因果证伪率 + 压缩控熵统计
-  const cStat = db.prepare(`
-    SELECT
-      COUNT(*) AS total,
-      SUM(CASE WHEN status='hypothesis' THEN 1 ELSE 0 END) AS hypothesis,
-      SUM(CASE WHEN status='supported' THEN 1 ELSE 0 END) AS supported,
-      SUM(CASE WHEN status='validated' THEN 1 ELSE 0 END) AS validated,
-      SUM(CASE WHEN status='rejected' THEN 1 ELSE 0 END) AS rejected
-    FROM causal_relations
-  `).get();
-  const causalFalsificationRate = cStat.total > 0 ? Number(((cStat.rejected || 0) / cStat.total).toFixed(3)) : null;
-
   const depCount = regRows.filter((r) => r.status === 'deprecated' || r.status === 'archived').length;
   const nonL1Count = regRows.filter((r) => r.tier !== 'L1_locked').length;
+  const activeFields = fields.filter((f) => f.status === 'active');
+  const l1Count = activeFields.filter((f) => f.tier === 'L1_locked').length;
+  const l2Count = activeFields.filter((f) => f.tier === 'L2_biz').length;
+  const l3Count = activeFields.filter((f) => f.tier === 'L3_exp').length;
+  const deadExpCount = activeFields.filter((f) => f.tier === 'L3_exp' && f.search_hits_30d === 0 && f.total_events_30d === 0).length;
+
+  // 搜索策略分布与香农熵
+  const strategies = computeSearchStrategies(db);
+
+  // 表层自进化控熵评分（0..100）：Schema 规范度 40% + 搜索策略多样性 30% + 因果链与证伪严谨度 30%
+  const structuredRatio = activeFields.length > 0 ? (l1Count + l2Count) / activeFields.length : 1;
+  const nonDeadRatio = activeFields.length > 0 ? 1 - (deadExpCount / activeFields.length) : 1;
+  const avgConfidence = activeFields.length > 0
+    ? activeFields.reduce((s, f) => s + f.confidence, 0) / activeFields.length
+    : 0;
+  const schemaNormRate = Number((structuredRatio * 0.5 + nonDeadRatio * 0.25 + avgConfidence * 0.25).toFixed(3));
+
+  const searchDiversityScore = strategies.total > 0
+    ? Math.min(1, strategies.shannon_norm * 0.7 + Math.min(1, strategies.total / 20) * 0.3)
+    : 0;
+
+  const causalGrowthScore = cStat.total > 0
+    ? Math.min(1, Math.min(1, cStat.total / 5) * 0.5 + Math.min(1, cStat.rejected / 3) * 0.5)
+    : 0;
+
+  const entropyScore = Math.round((schemaNormRate * 0.4 + searchDiversityScore * 0.3 + causalGrowthScore * 0.3) * 100);
 
   // M2 验收进度汇总（真实检索轮次 >=20、已证伪因果边 >=3、verified 文档 Dify 同步数）
   const searchEventsRow = db.prepare("SELECT COUNT(*) AS c FROM query_telemetry WHERE action='search' AND column_name IN ('title', 'exp_dify_chunk_score') OR (action='search' AND table_name != 'system_documents')").get();
@@ -374,23 +568,34 @@ export function computeFieldHealth(db) {
     generated_at: nowIso8(),
     summary: {
       total_fields: regRows.length,
-      l1_locked: regRows.filter((r) => r.tier === 'L1_locked').length,
-      l2_biz: regRows.filter((r) => r.tier === 'L2_biz' && r.status === 'active').length,
-      l3_exp: regRows.filter((r) => r.tier === 'L3_exp' && r.status === 'active').length,
+      l1_locked: l1Count,
+      l2_biz: l2Count,
+      l3_exp: l3Count,
       deprecated_or_archived: depCount,
+      avg_confidence: Number(avgConfidence.toFixed(3)),
+      schema_norm_rate: schemaNormRate,
+      schema_norm_pct: Math.round(schemaNormRate * 100),
+      entropy_score: entropyScore,
       entropy_pruned_ratio: nonL1Count > 0 ? Number((depCount / nonL1Count).toFixed(3)) : 0,
-      causal_total: cStat.total || 0,
-      causal_rejected: cStat.rejected || 0,
+      search_strategies: strategies,
+      causal_total: cStat.total,
+      causal_validated: cStat.validated,
+      causal_supported: cStat.supported,
+      causal_hypothesis: cStat.hypothesis,
+      causal_rejected: cStat.rejected,
       causal_falsification_rate: causalFalsificationRate,
+      alias_count: aliases.length,
       m2_progress: {
         search_runs: searchEventsRow?.c || 0,
         search_target: 20,
-        causal_rejected: cStat.rejected || 0,
+        causal_rejected: cStat.rejected,
         causal_rejected_target: 3,
         dify_verified_synced: difyDocStat?.verified_synced || 0,
         dify_verified_total: difyDocStat?.verified_total || 0,
       },
     },
+    aliases,
+    causal_items: causalRows,
     fields,
   };
 }

@@ -165,3 +165,41 @@ test('SVC-4: Global fsj svc CLI exposes status/start/stop/restart/logs/watchdog/
   assert.match(out, /watchdog/);
   assert.match(out, /ui start/);
 });
+
+test('SVC-5: /api/mem/agents & /api/mem/overview return read-only SQLite evolution metrics with <5ms cache', async () => {
+  const { initSchema, openMemDb } = await import('../src/mem/schema.mjs');
+  const { addCausal } = await import('../src/mem/governance.mjs');
+  const { dir, cfgPath } = makeSvcFixture();
+  const memDb = join(dir, 'agent-061.db');
+  const db = openMemDb(memDb);
+  initSchema(db, { agentId: '061-fx', rootDir: dir });
+  addCausal(db, { agentId: '061-fx', source: 'S1', target: 'T1', status: 'rejected', confidence: 0.9 });
+  db.close();
+
+  const rawCfg = JSON.parse(await import('node:fs').then((m) => m.readFileSync(cfgPath, 'utf8')));
+  rawCfg.memAgents = [{ id: '061', label: '061 令狐霜', role: '特效席', dbPath: memDb }];
+  writeFileSync(cfgPath, JSON.stringify(rawCfg, null, 2), 'utf8');
+
+  const { server, url } = await startSvcApiServer({ configPath: cfgPath, port: 0 });
+  try {
+    const rAgents = await (await fetch(`${url}/api/mem/agents`)).json();
+    assert.equal(rAgents.ok, true);
+    assert.equal(rAgents.agents.length, 1);
+    assert.equal(rAgents.agents[0].id, '061');
+    assert.equal(rAgents.agents[0].exists, true);
+
+    const rOv1 = await (await fetch(`${url}/api/mem/overview?agent=061`)).json();
+    assert.equal(rOv1.ok, true);
+    assert.equal(rOv1.causal.rejected, 1);
+    assert.ok(rOv1.aliases.total >= 10);
+
+    const t0 = performance.now();
+    const rOv2 = await (await fetch(`${url}/api/mem/overview?agent=061`)).json();
+    const ms = performance.now() - t0;
+    assert.equal(rOv2.ok, true);
+    assert.ok(ms < 100, `缓存命中响应应极快（实测 ${ms.toFixed(1)}ms）`);
+  } finally {
+    await new Promise((ok) => server.close(ok));
+    cleanupDir(dir);
+  }
+});

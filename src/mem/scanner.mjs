@@ -406,6 +406,7 @@ export function searchDocs(db, { query, tableName = null, fieldName = null, limi
         action: 'search',
         tableName,
         columnName: c,
+        strategy: 'l2_sql',
         queryText: q,
         hitCount: rows.length,
         sessionId,
@@ -459,11 +460,13 @@ export function searchDocs(db, { query, tableName = null, fieldName = null, limi
 
   // 埋点：记录检索次数与活跃度（默认计到 title + id，如传 --field 则精确计到该列）
   const trackedFields = fieldName ? [fieldName] : ['title', 'id'];
+  const stratTag = engine === 'fts5_trigram' ? 'fts5' : 'short_like';
   for (const col of trackedFields) {
     logTelemetry(db, {
       action: 'search',
       tableName: 'system_documents',
       columnName: col,
+      strategy: stratTag,
       queryText: q,
       hitCount: rows.length,
       sessionId,

@@ -21,8 +21,13 @@ function cleanupDir(dir) {
 
 import { initSchema, openMemDb } from '../src/mem/schema.mjs';
 import { recallDifyAndCompare, syncToDify } from '../src/mem/dify.mjs';
+import { readAgentMemOverview } from '../src/mem/overview.mjs';
 import {
   addCausal,
+  listFieldAliases,
+  migrateSchemaV2,
+  resolveCanonicalKey,
+  upsertFieldAlias,
   addField,
   computeFieldHealth,
   createBizTable,
@@ -445,6 +450,59 @@ test('M2-1 & M2-2: one-way incremental Dify sync (verified only, no key leak) + 
     assert.equal(snapRaw.includes('dataset-test-secret-key'), false, 'API Key 绝不可出现在 JSONL 快照中');
   } finally {
     await new Promise((r) => server.close(r));
+    cleanupDir(dir);
+  }
+});
+
+test('M3-1: Schema v2 four-attribute governance (origin/immutable/confidence), field_aliases, strategy Shannon entropy & read-only overview', () => {
+  const { dir, root, dbPath } = makeFixture();
+  try {
+    const db = openMemDb(dbPath);
+    initSchema(db, { agentId: '061-test', rootDir: root, includePaths: ['.claude/skills', 'workspace/notes'], excludeDirs: ['node_modules'] });
+    indexDocs(db);
+
+    // 触发多种搜索策略（fts5 + short_like + l2_sql）
+    searchDocs(db, { query: '防皱眉柔化' });
+    searchDocs(db, { query: '压测' });
+    addCausal(db, { agentId: '061-test', source: 'A', target: 'B', status: 'rejected', confidence: 0.9 });
+    addCausal(db, { agentId: '061-test', source: 'C', target: 'D', status: 'validated', confidence: 0.85 });
+    db.close();
+
+    // 建业务表并指定来源 hap_auto，新增实验字段 agent_custom，测试同义别名写入与解析
+    createBizTable(dbPath, { tableName: 'erp_tasks', columns: ['owner:TEXT', 'title:TEXT'], origin: 'hap_auto' });
+    addField(dbPath, { tableName: 'erp_tasks', columnName: 'exp_priority', colType: 'TEXT', tier: 'exp', origin: 'agent_custom' });
+    upsertFieldAlias(dbPath, { canonicalKey: 'agent_rowid', sourceSystem: 'hap_custom', rawName: 'executor_id', tableHint: 'erp_tasks', note: '测试别名' });
+
+    // 执行幂等无损迁移
+    const mig = migrateSchemaV2(dbPath);
+    assert.equal(mig.ok, true);
+
+    const db2 = openMemDb(dbPath);
+    searchDocs(db2, { query: 'x', tableName: 'erp_tasks', fieldName: 'owner' });
+    const aliases = listFieldAliases(db2, { canonicalKey: 'agent_rowid' });
+    assert.ok(aliases.length >= 5, '必含预置 agent_rowid 跨端同义映射与新增别名');
+    assert.equal(resolveCanonicalKey(db2, { sourceSystem: 'hap_custom', rawName: 'executor_id' }), 'agent_rowid');
+    assert.equal(resolveCanonicalKey(db2, { sourceSystem: 'frontmatter', rawName: 'user_rowid' }), 'agent_rowid');
+    db2.close();
+
+    // 只读聚合模块验证：四性字段 + 香农熵 > 0 + 控熵总分 0..100 + 零写入
+    const ov = readAgentMemOverview({ id: '061', label: '061 测试', dbPath });
+    assert.equal(ov.ok, true);
+    assert.equal(ov.schema_version, '2.0.0');
+    assert.ok(ov.entropy_score >= 0 && ov.entropy_score <= 100);
+    assert.ok(ov.search_strategies.shannon_entropy > 0, '三种策略检索应产生非零香农熵');
+    assert.equal(ov.search_strategies.fts5, 1);
+    assert.equal(ov.search_strategies.short_like, 1);
+    assert.equal(ov.search_strategies.l2_sql, 1);
+    assert.equal(ov.causal.rejected, 1);
+    assert.equal(ov.causal.validated, 1);
+
+    const ownerField = ov.fields.find((f) => f.table_name === 'erp_tasks' && f.column_name === 'owner');
+    assert.equal(ownerField.origin, 'hap_auto');
+    assert.equal(ownerField.immutable, false);
+    assert.equal(ownerField.canonical_key, 'agent_rowid');
+    assert.ok(ownerField.confidence >= 0 && ownerField.confidence <= 1);
+  } finally {
     cleanupDir(dir);
   }
 });

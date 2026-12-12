@@ -12,11 +12,14 @@ export const L1_LOCKED_TABLES = new Set([
   'system_relations',
   'causal_relations',
   'schema_registry',
+  'field_aliases',
   'query_telemetry',
   'schema_migrations',
 ]);
 
 export const VALID_SQL_TYPES = new Set(['TEXT', 'INTEGER', 'REAL', 'BLOB', 'NUMERIC']);
+export const VALID_ORIGINS = new Set(['hap_auto', 'org_std', 'agent_custom']);
+export const VALID_STRATEGIES = new Set(['fts5', 'short_like', 'l2_sql', 'tree_path', 'dify']);
 export const IDENT_RE = /^[a-z][a-z0-9_]{0,62}$/;
 
 export function nowIso8() {
@@ -42,6 +45,14 @@ export function assertSqlType(type) {
   return upper;
 }
 
+export function assertOrigin(origin) {
+  const v = String(origin || 'agent_custom').trim();
+  if (!VALID_ORIGINS.has(v)) {
+    throw new Error(`非法字段来源 "${origin}"：仅允许 ${[...VALID_ORIGINS].join(' / ')}`);
+  }
+  return v;
+}
+
 export function openMemDb(dbPath) {
   mkdirSync(dirname(dbPath), { recursive: true });
   const db = new DatabaseSync(dbPath);
@@ -49,6 +60,12 @@ export function openMemDb(dbPath) {
   db.exec('PRAGMA synchronous = FULL;');
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec('PRAGMA busy_timeout = 5000;');
+  return db;
+}
+
+export function openMemDbReadOnly(dbPath) {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  db.exec('PRAGMA busy_timeout = 3000;');
   return db;
 }
 
@@ -127,6 +144,9 @@ CREATE TABLE IF NOT EXISTS schema_registry (
   column_name TEXT NOT NULL,
   col_type TEXT NOT NULL,
   tier TEXT NOT NULL CHECK (tier IN ('L1_locked', 'L2_biz', 'L3_exp')),
+  origin TEXT NOT NULL DEFAULT 'org_std' CHECK (origin IN ('hap_auto', 'org_std', 'agent_custom')),
+  immutable INTEGER NOT NULL DEFAULT 0 CHECK (immutable IN (0, 1)),
+  confidence REAL NOT NULL DEFAULT 0.5 CHECK (confidence >= 0.0 AND confidence <= 1.0),
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'deprecated', 'archived')),
   description TEXT NOT NULL DEFAULT '',
   observation_days INTEGER NOT NULL DEFAULT 14,
@@ -139,6 +159,18 @@ CREATE TABLE IF NOT EXISTS schema_registry (
   PRIMARY KEY (table_name, column_name)
 );
 
+CREATE TABLE IF NOT EXISTS field_aliases (
+  canonical_key TEXT NOT NULL,
+  source_system TEXT NOT NULL,
+  raw_name TEXT NOT NULL,
+  table_hint TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (source_system, raw_name)
+);
+
+CREATE INDEX IF NOT EXISTS idx_fa_canonical ON field_aliases(canonical_key);
+
 CREATE TABLE IF NOT EXISTS query_telemetry (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   ts TEXT NOT NULL,
@@ -146,6 +178,7 @@ CREATE TABLE IF NOT EXISTS query_telemetry (
   action TEXT NOT NULL CHECK (action IN ('search', 'read', 'write', 'promote', 'deprecate')),
   table_name TEXT NOT NULL,
   column_name TEXT NOT NULL,
+  strategy TEXT,
   query_text TEXT,
   hit_count INTEGER NOT NULL DEFAULT 0,
   session_id TEXT,
@@ -206,10 +239,82 @@ export function ensureM2Columns(db) {
   `).run(ts, ts);
 }
 
+export const DEFAULT_FIELD_ALIASES = [
+  ['agent_rowid', 'hap_members', 'rowid', '成员档案表', 'HAP 成员主表唯一行锚点'],
+  ['agent_rowid', 'hap_tasks', 'owner', '任务表', 'HAP 任务责任人字段'],
+  ['agent_rowid', 'frontmatter', 'user_rowid', 'MD文档', 'Obsidian Frontmatter 必选作者锚'],
+  ['agent_rowid', 'mem', 'agent_id', 'system_documents', '本地 SQLite 记忆库归属专员列'],
+  ['agent_rowid', 'causal', 'agent_id', 'causal_relations', '因果关系表归属专员列'],
+  ['doc_id', 'frontmatter', 'id', 'MD文档', '文档永不变身份锚'],
+  ['doc_id', 'mem', 'id', 'system_documents', '本地记忆文档主键'],
+  ['doc_id', 'dify', 'dify_doc_id', 'Dify知识库', '远端 Dify 文档映射 ID'],
+  ['content_hash', 'mem', 'content_hash', 'system_documents', 'SHA-256 正文摘要'],
+  ['content_hash', 'dify', 'dify_synced_hash', 'Dify知识库', 'Dify 增量同步比对摘要'],
+];
+
+export function ensureV2Governance(db) {
+  const ts = nowIso8();
+  const regCols = db.prepare('PRAGMA table_info("schema_registry")').all().map((c) => c.name);
+  if (!regCols.includes('origin')) {
+    db.exec("ALTER TABLE schema_registry ADD COLUMN origin TEXT NOT NULL DEFAULT 'org_std';");
+    db.exec("UPDATE schema_registry SET origin = CASE WHEN tier = 'L1_locked' THEN 'org_std' ELSE 'agent_custom' END;");
+  }
+  if (!regCols.includes('immutable')) {
+    db.exec('ALTER TABLE schema_registry ADD COLUMN immutable INTEGER NOT NULL DEFAULT 0;');
+    db.exec("UPDATE schema_registry SET immutable = CASE WHEN tier = 'L1_locked' THEN 1 ELSE 0 END;");
+  }
+  if (!regCols.includes('confidence')) {
+    db.exec('ALTER TABLE schema_registry ADD COLUMN confidence REAL NOT NULL DEFAULT 0.5;');
+  }
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS field_aliases (
+      canonical_key TEXT NOT NULL,
+      source_system TEXT NOT NULL,
+      raw_name TEXT NOT NULL,
+      table_hint TEXT NOT NULL DEFAULT '',
+      note TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (source_system, raw_name)
+    );
+    CREATE INDEX IF NOT EXISTS idx_fa_canonical ON field_aliases(canonical_key);
+  `);
+
+  const seedAlias = db.prepare(`
+    INSERT OR IGNORE INTO field_aliases (canonical_key, source_system, raw_name, table_hint, note, created_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `);
+  for (const [ck, src, raw, hint, note] of DEFAULT_FIELD_ALIASES) {
+    seedAlias.run(ck, src, raw, hint, note, ts);
+  }
+
+  const qtCols = db.prepare('PRAGMA table_info("query_telemetry")').all().map((c) => c.name);
+  if (!qtCols.includes('strategy')) {
+    db.exec('ALTER TABLE query_telemetry ADD COLUMN strategy TEXT;');
+  }
+  // 无损回填历史 search 埋点的检索策略
+  db.exec(`
+    UPDATE query_telemetry
+    SET strategy = CASE
+      WHEN column_name = 'exp_dify_chunk_score' OR query_text LIKE 'dify:%' THEN 'dify'
+      WHEN table_name != 'system_documents' THEN 'l2_sql'
+      WHEN query_text IS NOT NULL AND length(trim(query_text)) <= 2 THEN 'short_like'
+      ELSE 'fts5'
+    END
+    WHERE action = 'search' AND (strategy IS NULL OR strategy = '');
+  `);
+
+  db.prepare(`
+    INSERT INTO mem_config (key, value, updated_at) VALUES ('schema_version', '2.0.0', ?)
+    ON CONFLICT(key) DO UPDATE SET value='2.0.0', updated_at=excluded.updated_at
+  `).run(ts);
+}
+
 export function initSchema(db, { agentId, rootDir, includePaths = [], excludeDirs = [] }) {
   const ts = nowIso8();
   db.exec(L1_DDL);
   ensureM2Columns(db);
+  ensureV2Governance(db);
 
   const upsertCfg = db.prepare(
     'INSERT INTO mem_config (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at'
@@ -218,12 +323,12 @@ export function initSchema(db, { agentId, rootDir, includePaths = [], excludeDir
   upsertCfg.run('root_dir', String(rootDir), ts);
   upsertCfg.run('include_paths', JSON.stringify(includePaths), ts);
   upsertCfg.run('exclude_dirs', JSON.stringify(excludeDirs), ts);
-  upsertCfg.run('schema_version', '1.0.0', ts);
+  upsertCfg.run('schema_version', '2.0.0', ts);
 
   const seedReg = db.prepare(`
     INSERT OR IGNORE INTO schema_registry
-      (table_name, column_name, col_type, tier, status, description, observation_days, change_count, null_rate, drift_rate, stability_score, created_at, updated_at)
-    VALUES (?, ?, ?, 'L1_locked', 'active', ?, 0, 0, 0.0, 0.0, 1.0, ?, ?)
+      (table_name, column_name, col_type, tier, origin, immutable, confidence, status, description, observation_days, change_count, null_rate, drift_rate, stability_score, created_at, updated_at)
+    VALUES (?, ?, ?, 'L1_locked', 'org_std', 1, 0.85, 'active', ?, 0, 0, 0.0, 0.0, 1.0, ?, ?)
   `);
   for (const [tbl, col, typ, desc] of L1_REGISTRY_SEEDS) {
     seedReg.run(tbl, col, typ, desc, ts, ts);

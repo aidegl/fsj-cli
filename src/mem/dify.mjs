@@ -336,6 +336,7 @@ export async function recallDifyAndCompare(dbPath, { query, flags = {} }) {
       action: 'search',
       tableName: 'dify_recall_logs',
       columnName: 'exp_dify_chunk_score',
+      strategy: 'dify',
       queryText: q,
       hitCount: chunks.length,
       sessionId,
