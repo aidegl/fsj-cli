@@ -81,9 +81,27 @@ function inferTitle(fm, body, relPath) {
   if (typeof fm.title === 'string' && fm.title.trim()) return fm.title.trim();
   if (Array.isArray(fm.aliases) && fm.aliases.length && fm.aliases[0]) return String(fm.aliases[0]).trim();
   if (typeof fm.name === 'string' && fm.name.trim()) return fm.name.trim();
-  const h1 = body.match(/^#\s+(.+)$/m);
-  if (h1) return h1[1].trim();
-  return basename(relPath, '.md');
+  // 仅在正文前 5 个非空行内取一级标题，避免把长日志中段的小节标题误认成整篇文档标题
+  const headLines = body.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 5);
+  for (const line of headLines) {
+    const h1 = line.match(/^#\s+(.+)$/);
+    if (h1) return h1[1].trim();
+  }
+  return basename(relPath);
+}
+
+function buildContextSnippet(text, token, radius = 55) {
+  const flat = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!flat) return '';
+  if (!token) return flat.slice(0, radius * 2);
+  const idx = flat.toLowerCase().indexOf(token.toLowerCase());
+  if (idx === -1) return flat.slice(0, radius * 2);
+  const start = Math.max(0, idx - radius);
+  const end = Math.min(flat.length, idx + token.length + radius);
+  const prefix = start > 0 ? '…' : '';
+  const suffix = end < flat.length ? '…' : '';
+  const hit = flat.slice(idx, idx + token.length);
+  return prefix + flat.slice(start, idx) + `[${hit}]` + flat.slice(idx + token.length, end) + suffix;
 }
 
 function inferDocType(relPath) {
@@ -420,16 +438,20 @@ export function searchDocs(db, { query, tableName = null, fieldName = null, limi
     engine = 'like_fallback';
     const clauses = tokens.map(() => "(f.title LIKE ? OR f.body LIKE ? OR f.tags LIKE ?)");
     const params = tokens.flatMap((t) => [`%${t}%`, `%${t}%`, `%${t}%`]);
-    rows = db.prepare(`
+    const rawRows = db.prepare(`
       SELECT
         d.id, d.title, d.file_path, d.doc_type, d.status, d.char_count, d.updated_at,
-        substr(f.body, 1, 180) AS snippet
+        f.body AS _body
       FROM system_documents_fts f
       JOIN system_documents d ON d.id = f.doc_id
       WHERE ${clauses.join(' AND ')}
       ORDER BY d.updated_at DESC
       LIMIT ?
     `).all(...params, limit);
+    rows = rawRows.map(({ _body, ...rest }) => ({
+      ...rest,
+      snippet: buildContextSnippet(_body, tokens[0]),
+    }));
   }
 
   // 埋点：记录检索次数与活跃度（默认计到 title + id，如传 --field 则精确计到该列）

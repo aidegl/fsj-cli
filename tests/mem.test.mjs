@@ -157,14 +157,27 @@ test('M1-3: FTS5 trigram + 2-char Chinese fallback search + telemetry logging', 
     assert.equal(r1.count, 1);
     assert.match(r1.hits[0].file_path, /demo-skill\/SKILL\.md$/);
 
-    // 2 字中文走 LIKE 兜底照样命中
+    // 2 字中文走 LIKE 兜底照样命中，且片段必须围绕命中词截窗并带高亮
     const r2 = searchDocs(db, { query: '仙侠', sessionId: 'sess-b', outcome: 'pass' });
     assert.equal(r2.count, 1);
+    assert.match(r2.hits[0].snippet, /\[仙侠\]/);
+
+    // 首段无 # 标题而中段有 # 标题的长日志，应回退用文件名作 title
+    writeFileSync(
+      join(root, 'workspace/notes/session-log.md'),
+      '第一行流水\n第二行流水\n第三行流水\n第四行流水\n第五行流水\n第六行流水\n# 中段某个旧章节\n正文提到皱眉柔化细节。\n',
+      'utf8'
+    );
+    indexDocs(db);
+    const logRow = db.prepare("SELECT title FROM system_documents WHERE file_path='workspace/notes/session-log.md'").get();
+    assert.equal(logRow.title, 'session-log.md');
+    const r3 = searchDocs(db, { query: '皱眉' });
+    assert.equal(r3.hits.some((h) => /\[皱眉\]/.test(h.snippet)), true);
 
     const health = computeFieldHealth(db);
     const titleField = health.fields.find((f) => f.table_name === 'system_documents' && f.column_name === 'title');
     assert.ok(titleField, 'title 字段必须在健康度报告里');
-    assert.equal(titleField.search_hits_30d, 2);
+    assert.equal(titleField.search_hits_30d, 4);
     assert.equal(titleField.hit_efficacy, 1);
     db.close();
   } finally {
