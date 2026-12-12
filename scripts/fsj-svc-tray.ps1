@@ -7,19 +7,143 @@
 )
 
 $ErrorActionPreference = "SilentlyContinue"
-Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Net.Http
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml, System.Net.Http
 
-Add-Type -TypeDefinition @"
+Add-Type -ReferencedAssemblies PresentationFramework, PresentationCore, WindowsBase, System.Xaml -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
-public static class FsjNativeCursor {
+using System.Windows;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+
+public static class FsjSmoothDrag {
   [StructLayout(LayoutKind.Sequential)]
   public struct POINT { public int X; public int Y; }
   [DllImport("user32.dll")]
-  public static extern bool GetCursorPos(out POINT lpPoint);
-  public static POINT Pos() { POINT p; GetCursorPos(out p); return p; }
+  private static extern bool GetCursorPos(out POINT lpPoint);
+
+  public static volatile bool IsDragging = false;
+
+  private static Point GetCursorDip(Window win) {
+    POINT pt;
+    GetCursorPos(out pt);
+    var src = PresentationSource.FromVisual(win);
+    if (src != null && src.CompositionTarget != null) {
+      return src.CompositionTarget.TransformFromDevice.Transform(new Point(pt.X, pt.Y));
+    }
+    return new Point(pt.X, pt.Y);
+  }
+
+  private static bool IsInsideButton(DependencyObject obj) {
+    var cur = obj;
+    while (cur != null) {
+      if (cur is ButtonBase) return true;
+      cur = VisualTreeHelper.GetParent(cur);
+    }
+    return false;
+  }
+
+  public static void ClearPosAnim(Window win) {
+    double l = win.Left, t = win.Top;
+    win.BeginAnimation(Window.LeftProperty, null);
+    win.BeginAnimation(Window.TopProperty, null);
+    win.Left = l;
+    win.Top = t;
+  }
+
+  public static void SnapToEdge(Window win, int edgeGap, bool magneticEdge, bool animate) {
+    win.UpdateLayout();
+    var wa = SystemParameters.WorkArea;
+    double pad = 14 - edgeGap;
+    double minL = wa.Left - pad;
+    double maxL = Math.Max(minL, wa.Right - win.ActualWidth + pad);
+    double minT = wa.Top - pad;
+    double maxT = Math.Max(minT, wa.Bottom - win.ActualHeight + pad);
+
+    double tL = Math.Min(maxL, Math.Max(minL, win.Left));
+    double tT = Math.Min(maxT, Math.Max(minT, win.Top));
+    if (magneticEdge) {
+      if ((tL - minL) <= 72) tL = minL;
+      else if ((maxL - tL) <= 72) tL = maxL;
+    }
+    ClearPosAnim(win);
+    if (!animate || (Math.Abs(win.Left - tL) < 1 && Math.Abs(win.Top - tT) < 1)) {
+      win.Left = tL;
+      win.Top = tT;
+      return;
+    }
+    var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+    var dur = new Duration(TimeSpan.FromMilliseconds(180));
+    var aL = new DoubleAnimation(win.Left, tL, dur) { EasingFunction = ease, FillBehavior = FillBehavior.Stop };
+    var aT = new DoubleAnimation(win.Top, tT, dur) { EasingFunction = ease, FillBehavior = FillBehavior.Stop };
+    win.Left = tL;
+    win.Top = tT;
+    win.BeginAnimation(Window.LeftProperty, aL);
+    win.BeginAnimation(Window.TopProperty, aT);
+  }
+
+  public static void Attach(Window win, UIElement el, int edgeGap, Action onClick) {
+    bool active = false;
+    bool moved = false;
+    Point startCur = new Point();
+    double startL = 0, startT = 0;
+
+    el.MouseLeftButtonDown += (s, e) => {
+      if (IsInsideButton(e.OriginalSource as DependencyObject)) return;
+      ClearPosAnim(win);
+      active = true;
+      IsDragging = true;
+      moved = false;
+      startCur = GetCursorDip(win);
+      startL = win.Left;
+      startT = win.Top;
+      el.CaptureMouse();
+      e.Handled = true;
+    };
+
+    el.MouseMove += (s, e) => {
+      if (!active) return;
+      if (e.LeftButton != MouseButtonState.Pressed) {
+        active = false;
+        IsDragging = false;
+        if (el.IsMouseCaptured) el.ReleaseMouseCapture();
+        if (moved) SnapToEdge(win, edgeGap, true, true);
+        return;
+      }
+      var cur = GetCursorDip(win);
+      double dx = cur.X - startCur.X;
+      double dy = cur.Y - startCur.Y;
+      if (!moved && (Math.Abs(dx) > 4 || Math.Abs(dy) > 4)) moved = true;
+      if (moved) {
+        win.Left = startL + dx;
+        win.Top = startT + dy;
+      }
+    };
+
+    Action finish = () => {
+      if (!active) return;
+      bool wasMoved = moved;
+      active = false;
+      IsDragging = false;
+      if (el.IsMouseCaptured) el.ReleaseMouseCapture();
+      if (!wasMoved && onClick != null) onClick();
+      else if (wasMoved) SnapToEdge(win, edgeGap, true, true);
+    };
+
+    el.MouseLeftButtonUp += (s, e) => {
+      if (!active) return;
+      finish();
+      e.Handled = true;
+    };
+
+    el.LostMouseCapture += (s, e) => {
+      if (active) finish();
+    };
+  }
 }
-"@ -ErrorAction SilentlyContinue
+"@ -ErrorAction Stop
 
 $isCapture = ($CaptureCollapsed -ne "" -or $CaptureExpanded -ne "" -or $CaptureAlertLog -ne "")
 $mutex = $null
@@ -474,75 +598,9 @@ $script:lastData = $null
 $script:lastRenderKey = ""
 $script:openLogId = $null
 $script:rawLogCache = ""
-$script:isDragging = $false
-
-function Get-CursorDip {
-  $pt = [FsjNativeCursor]::Pos()
-  $src = [System.Windows.PresentationSource]::FromVisual($win)
-  if ($src -and $src.CompositionTarget) {
-    $m = $src.CompositionTarget.TransformFromDevice
-    return $m.Transform((New-Object System.Windows.Point($pt.X, $pt.Y)))
-  }
-  return (New-Object System.Windows.Point($pt.X, $pt.Y))
-}
-
-function Clear-PosAnim {
-  $curL = $win.Left
-  $curT = $win.Top
-  $win.BeginAnimation([System.Windows.Window]::LeftProperty, $null)
-  $win.BeginAnimation([System.Windows.Window]::TopProperty, $null)
-  $win.Left = $curL
-  $win.Top = $curT
-}
-
-function Animate-WindowTo([double]$targetLeft, [double]$targetTop, [int]$ms = 180) {
-  Clear-PosAnim
-  if ($ms -le 0 -or ([Math]::Abs($win.Left - $targetLeft) -lt 1 -and [Math]::Abs($win.Top - $targetTop) -lt 1)) {
-    $win.Left = $targetLeft
-    $win.Top = $targetTop
-    return
-  }
-  $ease = New-Object System.Windows.Media.Animation.CubicEase
-  $ease.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseOut
-  $dur = [System.Windows.Duration]::new([TimeSpan]::FromMilliseconds($ms))
-
-  $aL = New-Object System.Windows.Media.Animation.DoubleAnimation($win.Left, $targetLeft, $dur)
-  $aL.EasingFunction = $ease
-  $aL.FillBehavior = [System.Windows.Media.Animation.FillBehavior]::Stop
-  $win.Left = $targetLeft
-  $win.BeginAnimation([System.Windows.Window]::LeftProperty, $aL)
-
-  $aT = New-Object System.Windows.Media.Animation.DoubleAnimation($win.Top, $targetTop, $dur)
-  $aT.EasingFunction = $ease
-  $aT.FillBehavior = [System.Windows.Media.Animation.FillBehavior]::Stop
-  $win.Top = $targetTop
-  $win.BeginAnimation([System.Windows.Window]::TopProperty, $aT)
-}
 
 function Snap-ToEdge([bool]$magneticEdge = $false, [bool]$animate = $true) {
-  $win.UpdateLayout()
-  $waNow = [System.Windows.SystemParameters]::WorkArea
-  $pad = 14 - $edgeGap
-  $minL = $waNow.Left - $pad
-  $maxL = [Math]::Max($minL, $waNow.Right - $win.ActualWidth + $pad)
-  $minT = $waNow.Top - $pad
-  $maxT = [Math]::Max($minT, $waNow.Bottom - $win.ActualHeight + $pad)
-
-  $tL = [Math]::Min($maxL, [Math]::Max($minL, $win.Left))
-  $tT = [Math]::Min($maxT, [Math]::Max($minT, $win.Top))
-
-  # 磁吸贴边：离左右屏幕边缘 <= 72px 时丝滑贴到 12px 边距；拖到屏幕中间则尊重停放位置不乱弹回
-  if ($magneticEdge) {
-    if (($tL - $minL) -le 72) { $tL = $minL }
-    elseif (($maxL - $tL) -le 72) { $tL = $maxL }
-  }
-  if ($animate -and -not $isCapture) {
-    Animate-WindowTo $tL $tT 180
-  } else {
-    Clear-PosAnim
-    $win.Left = $tL
-    $win.Top = $tT
-  }
+  [FsjSmoothDrag]::SnapToEdge($win, $edgeGap, $magneticEdge, ($animate -and -not $isCapture))
 }
 
 function Set-ColoredLogLines([string[]]$lines) {
@@ -845,7 +903,7 @@ function Apply-StatusData($data) {
   $FooterTime.Text = "$hm 巡检"
 
   # 仅在状态真实变化且当前未拖拽时重绘卡片行，杜绝每 3 秒重建 DOM 造成抖动或误吃点击
-  if ($PanelBorder.Visibility -eq "Visible" -and -not $script:isDragging -and ($changed -or $RowsHost.Children.Count -eq 0)) {
+  if ($PanelBorder.Visibility -eq "Visible" -and -not [FsjSmoothDrag]::IsDragging -and ($changed -or $RowsHost.Children.Count -eq 0)) {
     $script:lastRenderKey = $newKey
     Render-Rows $data
   } elseif ($changed -and $PanelBorder.Visibility -ne "Visible") {
@@ -879,7 +937,7 @@ function Refresh-Status([bool]$fresh = $false) {
 }
 
 function Toggle-Panel {
-  Clear-PosAnim
+  [FsjSmoothDrag]::ClearPosAnim($win)
   if ($CapsuleBorder.Visibility -eq "Visible") {
     $CapsuleBorder.Visibility = "Collapsed"
     $PanelBorder.Visibility = "Visible"
@@ -901,84 +959,9 @@ $miExpand.Add_Click({ Toggle-Panel })
 $miRefresh.Add_Click({ Refresh-Status $true })
 $miExit.Add_Click({ $win.Close() })
 
-# 60/144fps 丝滑跟手拖拽引擎（CaptureMouse + Win32 GetCursorPos，完全弃用易卡顿的 DragMove）
-$script:dragStartCursor = $null
-$script:dragStartLeft = 0.0
-$script:dragStartTop = 0.0
-$script:dragMoved = $false
-$script:dragClickToggle = $false
-
-function Test-IsInsideButton($depObj) {
-  $cur = $depObj
-  while ($null -ne $cur) {
-    if ($cur -is [System.Windows.Controls.Primitives.ButtonBase]) { return $true }
-    $cur = [System.Windows.Media.VisualTreeHelper]::GetParent($cur)
-  }
-  return $false
-}
-
-function Attach-SmoothDrag([System.Windows.UIElement]$el, [bool]$clickToToggle) {
-  $el.Add_MouseLeftButtonDown({
-    param($s, $e)
-    if (Test-IsInsideButton $e.OriginalSource) { return }
-    Clear-PosAnim
-    $script:isDragging = $true
-    $script:dragMoved = $false
-    $script:dragClickToggle = $clickToToggle
-    $script:dragStartCursor = Get-CursorDip
-    $script:dragStartLeft = $win.Left
-    $script:dragStartTop = $win.Top
-    [void]$s.CaptureMouse()
-    $e.Handled = $true
-  }.GetNewClosure())
-
-  $el.Add_MouseMove({
-    param($s, $e)
-    if (-not $script:isDragging -or -not $s.IsMouseCaptured) { return }
-    $cur = Get-CursorDip
-    $dx = $cur.X - $script:dragStartCursor.X
-    $dy = $cur.Y - $script:dragStartCursor.Y
-    if (-not $script:dragMoved -and (([Math]::Abs($dx) -gt 4) -or ([Math]::Abs($dy) -gt 4))) {
-      $script:dragMoved = $true
-    }
-    if ($script:dragMoved) {
-      $win.Left = $script:dragStartLeft + $dx
-      $win.Top  = $script:dragStartTop  + $dy
-    }
-  })
-
-  $finishDrag = {
-    param($s)
-    if (-not $script:isDragging) { return }
-    $moved = $script:dragMoved
-    $doToggle = $script:dragClickToggle
-    $script:isDragging = $false
-    if ($s.IsMouseCaptured) { $s.ReleaseMouseCapture() }
-    if (-not $moved -and $doToggle) {
-      Toggle-Panel
-    } elseif ($moved) {
-      Snap-ToEdge $true $true
-    }
-  }
-
-  $el.Add_MouseLeftButtonUp({
-    param($s, $e)
-    if ($script:isDragging) {
-      & $finishDrag $s
-      $e.Handled = $true
-    }
-  }.GetNewClosure())
-
-  $el.Add_LostMouseCapture({
-    param($s, $e)
-    if ($script:isDragging) {
-      & $finishDrag $s
-    }
-  }.GetNewClosure())
-}
-
-Attach-SmoothDrag $CapsuleBorder $true
-Attach-SmoothDrag $PanelHeader $false
+# 编译态 C# 60/144fps 原生跟手拖拽（零 PowerShell 闭包作用域坑、零每帧脚本解释开销）
+[FsjSmoothDrag]::Attach($win, $CapsuleBorder, $edgeGap, [Action]{ Toggle-Panel })
+[FsjSmoothDrag]::Attach($win, $PanelHeader, $edgeGap, $null)
 
 $BtnCollapse.Add_Click({ Toggle-Panel })
 $BtnCloseLog.Add_Click({
@@ -1098,7 +1081,7 @@ $pumpTimer.Add_Tick({
 $timer = New-Object System.Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromSeconds(3)
 $timer.Add_Tick({
-  if (-not $script:isDragging) { Refresh-Status $false }
+  if (-not [FsjSmoothDrag]::IsDragging) { Refresh-Status $false }
 })
 $win.Add_Loaded({
   $pumpTimer.Start()
