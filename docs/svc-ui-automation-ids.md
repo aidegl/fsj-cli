@@ -1,0 +1,74 @@
+# FSJ 守护悬浮小条 WPF `AutomationId` 契约表（v2）
+
+> 维护人：052 慕容风（开发线 shift-left 埋点）｜消费方：043 钱慧晴（网页/桌面测试）｜对应脚本：[scripts/fsj-svc-tray.ps1](../scripts/fsj-svc-tray.ps1)
+> 生效版本：`fsj-cli` v2 双模悬浮条（守护 | 进化），支持 .NET 原生 `UIAutomationClient` 与 `FlaUI` 零依赖定位。
+
+## 一、窗口定位约定
+
+悬浮小条采用 `WindowStyle="None"`、`AllowsTransparency="True"`、`ShowInTaskbar="False"`，因此**不在任务栏显示**。自动化定位建议按进程 + `AutomationId` 查找：
+
+- 顶层窗口 `AutomationId`：`FsjHud.Window`（`Title="FSJ 守护"`）
+- 宿主进程：`powershell.exe` 命令行包含 `fsj-svc-tray.ps1`
+
+## 二、静态控件 `AutomationId` 清单
+
+| 区域 | `AutomationId` | 控件类型 | 说明 / 断言要点 |
+|---|---|---|---|
+| 顶层窗口 | `FsjHud.Window` | Window | 悬浮条根容器 |
+| 收起态胶囊 | `FsjHud.Capsule.Quota` | TextBlock | A2A 今日唤醒配额文本（如 `1/30` / `离线`） |
+| 展开态顶栏 | `FsjHud.Header.TabGuard` | Button | 切换至「守护」视图（支持 UIA `InvokePattern`） |
+| 展开态顶栏 | `FsjHud.Header.TabEvo` | Button | 切换至「进化」视图（支持 UIA `InvokePattern`） |
+| 展开态顶栏 | `FsjHud.Header.Badge` | TextBlock | 模式状态徽章（`• 4/4 在线` / `• M2 运行中`） |
+| 展开态顶栏 | `FsjHud.Header.BtnCollapse` | Button | 收起为桌面胶囊（`—`） |
+| 展开态顶栏 | `FsjHud.Header.BtnClose` | Button | 关闭悬浮条（`×`，不影响后台服务） |
+| 守护视图 | `FsjHud.Guard.FooterTime` | TextBlock | 最近巡检时间（`HH:mm 巡检`） |
+| 守护日志抽屉 | `FsjHud.Guard.LogTitle` | TextBlock | 当前打开的服务日志标题 |
+| 守护日志抽屉 | `FsjHud.Guard.LogText` | TextBlock | 日志正文 |
+| 守护日志抽屉 | `FsjHud.Guard.BtnCopyLog` | Button | 复制日志 |
+| 守护日志抽屉 | `FsjHud.Guard.BtnCloseLog` | Button | 收起日志抽屉 |
+| 进化顶卡 | `FsjHud.Evo.ScoreVal` | TextBlock | 控熵总分数值（如 `71` / `82`） |
+| 进化顶卡 | `FsjHud.Evo.ScoreBadge` | TextBlock | 等级徽章（`稳态 · 优` / `进化 · 良` / `待收敛`） |
+| 进化顶卡 | `FsjHud.Evo.ScoreSub` | TextBlock | 对账与 Schema 版本（如 `0 差集 · 对齐 · v2.0.0`） |
+| 进化 KPI | `FsjHud.Evo.Kpi.SchemaVal` / `SchemaSub` | TextBlock | Schema 规范度（如 `89%`）与字段明细 |
+| 进化 KPI | `FsjHud.Evo.Kpi.StrategyVal` / `StrategySub` | TextBlock | 搜索策略多样性（如 `1.22 bit`）与分布 |
+| 进化 KPI | `FsjHud.Evo.Kpi.CausalRej` / `CausalTot` / `CausalSub` | TextBlock | 因果链证伪数 / 总数 / 证伪率 |
+| 进化 KPI | `FsjHud.Evo.Kpi.DocsVal` / `DocsSub` | TextBlock | 活档对账数与状态 |
+| 进化层级卡 | `FsjHud.Evo.TierTitle` / `TierRight` | TextBlock | Schema 字段总数与同义映射条数 |
+| 进化底栏 | `FsjHud.Evo.FooterTime` | TextBlock | 最近同步时间（`HH:mm 同步`） |
+| 进化抽屉 | `FsjHud.Evo.Drawer.TabSchema` | Button | 切至「Schema 字段与置信度」页签 |
+| 进化抽屉 | `FsjHud.Evo.Drawer.TabCausal` | Button | 切至「因果链（证伪/验证）」页签 |
+| 进化抽屉 | `FsjHud.Evo.Drawer.BtnClose` | Button | 收起进化下钻抽屉 |
+
+## 三、动态渲染控件 `AutomationId` 命名规则
+
+以下控件由运行时 `New-Object` 动态生成，均通过 `AutomationProperties.SetAutomationId(...)` 同步埋点：
+
+| 区域 | `AutomationId` 模板 | 控件类型 | 示例 |
+|---|---|---|---|
+| 守护服务名 | `FsjHud.Guard.SvcName.<svcId>` | TextBlock | `FsjHud.Guard.SvcName.a2a-bridge`、`FsjHud.Guard.SvcName.dac-web` |
+| 守护主按钮 | `FsjHud.Guard.BtnPrimary.<svcId>` | Button | `FsjHud.Guard.BtnPrimary.a2a-bridge`（重启 / 重置熔断） |
+| 守护启停按钮 | `FsjHud.Guard.BtnToggle.<svcId>` | Button | `FsjHud.Guard.BtnToggle.dac-api`（停 / 启） |
+| 守护日志按钮 | `FsjHud.Guard.BtnLog.<svcId>` | Button | `FsjHud.Guard.BtnLog.chrome-cdp` |
+| 进化 Agent 药丸 | `FsjHud.Evo.AgentPill.<agentId>` | Button | `FsjHud.Evo.AgentPill.061`、`FsjHud.Evo.AgentPill.001` |
+| Schema 字段名 | `FsjHud.Evo.SchemaField.<table>.<col>` | TextBlock | `FsjHud.Evo.SchemaField.mj_jobs.exp_lighting_mood` |
+| Schema 置信度 | `FsjHud.Evo.SchemaConf.<table>.<col>` | TextBlock | `FsjHud.Evo.SchemaConf.mj_jobs.exp_lighting_mood` |
+| 因果链标签 | `FsjHud.Evo.CausalBadge.<1-based-index>` | TextBlock | `FsjHud.Evo.CausalBadge.1`（证伪 / 验证 / 假设） |
+| 因果链正文 | `FsjHud.Evo.CausalText.<1-based-index>` | TextBlock | `FsjHud.Evo.CausalText.1` |
+
+> 说明：WPF 中纯布局容器（`Border`/`StackPanel`）默认没有 UIA `AutomationPeer`，因此所有契约 ID 均精确落在实际带 Peer 的 `Window` / `Button` / `TextBlock` 上，保证 Windows UIA 树 100% 可见。
+
+## 四、零依赖 `.NET UIAutomationClient` 轻量探活示例（PowerShell）
+
+```powershell
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$root = [System.Windows.Automation.AutomationElement]::RootElement
+$cond = New-Object System.Windows.Automation.PropertyCondition(
+  [System.Windows.Automation.AutomationElement]::AutomationIdProperty, "FsjHud.Window"
+)
+$hud = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $cond)
+$all = $hud.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+$all | ForEach-Object {
+  $aid = $_.Current.AutomationId
+  if ($aid) { "$aid | $($_.Current.ControlType.ProgrammaticName) | $($_.Current.Name)" }
+}
+```

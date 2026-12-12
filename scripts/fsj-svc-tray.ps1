@@ -876,6 +876,43 @@ $EvoCausalList     = $win.FindName("EvoCausalList")
 $Dots  = @($win.FindName("Dot0"),  $win.FindName("Dot1"),  $win.FindName("Dot2"),  $win.FindName("Dot3"))
 $Halos = @($win.FindName("Halo0"), $win.FindName("Halo1"), $win.FindName("Halo2"), $win.FindName("Halo3"))
 
+# Shift-left UI Automation 标识绑定（供 .NET UIAutomationClient / FlaUI 稳定定位，契约见 docs/svc-ui-automation-ids.md）
+function Set-Aid($el, [string]$aid) {
+  if ($null -ne $el -and $aid) {
+    [System.Windows.Automation.AutomationProperties]::SetAutomationId($el, $aid)
+  }
+}
+Set-Aid $win               "FsjHud.Window"
+Set-Aid $CapsuleQuota      "FsjHud.Capsule.Quota"
+Set-Aid $TabGuard          "FsjHud.Header.TabGuard"
+Set-Aid $TabEvo            "FsjHud.Header.TabEvo"
+Set-Aid $HeaderBadgeText   "FsjHud.Header.Badge"
+Set-Aid $BtnCollapse       "FsjHud.Header.BtnCollapse"
+Set-Aid $BtnCloseWin       "FsjHud.Header.BtnClose"
+Set-Aid $FooterTime        "FsjHud.Guard.FooterTime"
+Set-Aid $LogTitle          "FsjHud.Guard.LogTitle"
+Set-Aid $LogText           "FsjHud.Guard.LogText"
+Set-Aid $BtnCopyLog        "FsjHud.Guard.BtnCopyLog"
+Set-Aid $BtnCloseLog       "FsjHud.Guard.BtnCloseLog"
+Set-Aid $EvoScoreVal       "FsjHud.Evo.ScoreVal"
+Set-Aid $EvoScoreBadgeText "FsjHud.Evo.ScoreBadge"
+Set-Aid $EvoScoreSub       "FsjHud.Evo.ScoreSub"
+Set-Aid $KpiSchemaVal      "FsjHud.Evo.Kpi.SchemaVal"
+Set-Aid $KpiSchemaSub      "FsjHud.Evo.Kpi.SchemaSub"
+Set-Aid $KpiStratVal       "FsjHud.Evo.Kpi.StrategyVal"
+Set-Aid $KpiStratSub       "FsjHud.Evo.Kpi.StrategySub"
+Set-Aid $KpiCausalRej      "FsjHud.Evo.Kpi.CausalRej"
+Set-Aid $KpiCausalTot      "FsjHud.Evo.Kpi.CausalTot"
+Set-Aid $KpiCausalSub      "FsjHud.Evo.Kpi.CausalSub"
+Set-Aid $KpiDocsVal        "FsjHud.Evo.Kpi.DocsVal"
+Set-Aid $KpiDocsSub        "FsjHud.Evo.Kpi.DocsSub"
+Set-Aid $TierTitle         "FsjHud.Evo.TierTitle"
+Set-Aid $TierRight         "FsjHud.Evo.TierRight"
+Set-Aid $EvoFooterTime     "FsjHud.Evo.FooterTime"
+Set-Aid $EvoTabSchema      "FsjHud.Evo.Drawer.TabSchema"
+Set-Aid $EvoTabCausal      "FsjHud.Evo.Drawer.TabCausal"
+Set-Aid $BtnCloseEvoDrawer "FsjHud.Evo.Drawer.BtnClose"
+
 # 右键菜单
 $ctx = New-Object System.Windows.Controls.ContextMenu
 $miExpand  = New-Object System.Windows.Controls.MenuItem; $miExpand.Header  = "展开 / 收起面板"
@@ -1038,6 +1075,7 @@ function Render-EvoAgents {
   foreach ($ag in $list) {
     $sel = ([string]$ag.id -eq $script:selectedEvoAgent)
     $btn = New-Object System.Windows.Controls.Button
+    Set-Aid $btn "FsjHud.Evo.AgentPill.$($ag.id)"
     $btn.Cursor = "Hand"
     $btn.Margin = New-Object System.Windows.Thickness(0, 0, 6, 4)
     $btn.Tag = [string]$ag.id
@@ -1226,6 +1264,8 @@ function Render-EvoOverview($ov) {
     $barFill.Background = $barColor
     $barTrack.Child = $barFill
     $pctTxt = New-Object System.Windows.Controls.TextBlock
+    Set-Aid $nameTxt "FsjHud.Evo.SchemaField.$($f.table_name).$($f.column_name)"
+    Set-Aid $pctTxt  "FsjHud.Evo.SchemaConf.$($f.table_name).$($f.column_name)"
     $pctTxt.Text = "$confPct%"
     $pctTxt.Width = 32
     $pctTxt.TextAlignment = "Right"
@@ -1250,7 +1290,9 @@ function Render-EvoOverview($ov) {
     $empty.FontSize = 11
     [void]$EvoCausalList.Children.Add($empty)
   } else {
+    $cIdx = 0
     foreach ($c in $ov.causal.items) {
+      $cIdx += 1
       $card = New-Object System.Windows.Controls.Border
       $card.Background = Brush $theme.colors.rowBg
       $card.BorderBrush = Brush $theme.colors.rowBorder
@@ -1288,6 +1330,8 @@ function Render-EvoOverview($ov) {
       [void]$dp.Children.Add($badge)
 
       $body = New-Object System.Windows.Controls.TextBlock
+      Set-Aid $bt   "FsjHud.Evo.CausalBadge.$cIdx"
+      Set-Aid $body "FsjHud.Evo.CausalText.$cIdx"
       $body.Text = "$($c.source) → $($c.target)"
       $body.Foreground = Brush $theme.colors.textPrimary
       $body.FontFamily = $theme.metrics.fontFamily
@@ -1413,6 +1457,7 @@ function Render-Rows($data) {
 
     $svcId = [string]$svc.id
     $btnPrimary = New-Object System.Windows.Controls.Button
+    Set-Aid $btnPrimary "FsjHud.Guard.BtnPrimary.$svcId"
     if ($isA2A -and $isWarn) {
       $btnPrimary.Content = "重置熔断"; $btnPrimary.Style = $win.FindResource("GoldBtn")
       $btnPrimary.Tag = @{ id = $svcId; action = "circuit-reset" }
@@ -1435,6 +1480,7 @@ function Render-Rows($data) {
     })
 
     $btnToggle = New-Object System.Windows.Controls.Button
+    Set-Aid $btnToggle "FsjHud.Guard.BtnToggle.$svcId"
     $btnToggle.Content = if ($svc.running) { "停" } else { "启" }
     $btnToggle.Style = $win.FindResource($(if ($svc.running) { "StopBtn" } else { "StartBtn" }))
     $btnToggle.ToolTip = if ($svc.running) { "手动停止（守护不强拉）" } else { "启动此服务" }
@@ -1451,6 +1497,7 @@ function Render-Rows($data) {
     })
 
     $btnLog = New-Object System.Windows.Controls.Button
+    Set-Aid $btnLog "FsjHud.Guard.BtnLog.$svcId"
     $btnLog.Content = "日志"
     $isLogActive = ($script:openLogId -eq $svcId -and $LogDrawer.Visibility -eq "Visible")
     $btnLog.Style = $win.FindResource($(if ($isLogActive) { "LogActiveBtn" } else { "HudBtn" }))
@@ -1473,6 +1520,7 @@ function Render-Rows($data) {
     $txtStack = New-Object System.Windows.Controls.StackPanel; $txtStack.VerticalAlignment = "Center"
     $titleRow = New-Object System.Windows.Controls.StackPanel; $titleRow.Orientation = "Horizontal"; $titleRow.VerticalAlignment = "Center"
     $tName = New-Object System.Windows.Controls.TextBlock
+    Set-Aid $tName "FsjHud.Guard.SvcName.$svcId"
     $tName.Text = ShortDisplayName $svc; $tName.Foreground = Brush $theme.colors.textPrimary; $tName.FontFamily = $theme.metrics.fontFamily
     $tName.FontSize = 13; $tName.FontWeight = "SemiBold"; $tName.VerticalAlignment = "Center"
     [void]$titleRow.Children.Add($tName)
