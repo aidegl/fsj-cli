@@ -791,8 +791,8 @@ $xaml = @"
                   <TextBlock Grid.Column="1" Text="层级 · 来源" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="10"/>
                   <TextBlock Grid.Column="2" Text="置信度" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="10" HorizontalAlignment="Right"/>
                 </Grid>
-                <TextBlock DockPanel.Dock="Bottom" Text="高 ≥80% 玉绿 · 中 50–79% 琥珀 · 低 &lt;50% 朱砂（公式实算）" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="9.5" Margin="0,5,0,0"/>
-                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <TextBlock DockPanel.Dock="Bottom" Text="高 ≥80% 玉绿 · 中 50–79% 琥珀 · 低 &lt;50% 朱砂（公式实算）" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="9.5" Margin="0,2,0,0"/>
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,0,0,6">
                   <StackPanel x:Name="EvoSchemaList" Margin="0,0,8,0"/>
                 </ScrollViewer>
               </DockPanel>
