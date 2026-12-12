@@ -76,6 +76,12 @@
       "label": "061 令狐霜",
       "role": "视觉与动效席",
       "dbPath": "D:/Item/fsj4/agents/108/061·linghushuang/workspace/memory/memory.db"
+    },
+    {
+      "id": "001",
+      "label": "001 祈景宗",
+      "role": "全员协作总调",
+      "dbPath": "D:/Item/fsj4/agents/108/001·jingjingzong/workspace/memory/memory.db"
     }
   ]
 }

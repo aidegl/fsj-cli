@@ -6,7 +6,8 @@
   [string]$CaptureAlertLog = "",
   [string]$CaptureEvoMain = "",
   [string]$CaptureEvoSchema = "",
-  [string]$CaptureEvoCausal = ""
+  [string]$CaptureEvoCausal = "",
+  [string]$DefaultEvoAgent = "061"
 )
 
 $ErrorActionPreference = "SilentlyContinue"
@@ -942,7 +943,8 @@ $script:lastRenderKey = ""
 $script:openLogId = $null
 $script:rawLogCache = ""
 $script:evoAgents = @()
-$script:selectedEvoAgent = "061"
+$script:evoAgentsKey = ""
+$script:selectedEvoAgent = $DefaultEvoAgent
 $script:lastEvoData = $null
 $script:evoDrawerTab = "schema"   # "schema" | "causal"
 
@@ -1311,12 +1313,17 @@ function Refresh-EvoData([bool]$fresh = $false) {
   }
   if ($script:evoInFlight -and -not $fresh) { return }
   $script:evoInFlight = $true
-  if ($script:evoAgents.Count -eq 0) {
+  if ($script:evoAgents.Count -eq 0 -or $fresh) {
     Start-AsyncGet "/api/mem/agents" {
       param($agRes)
       if ($agRes -and $agRes.agents) {
-        $script:evoAgents = @($agRes.agents)
-        Render-EvoAgents
+        $newList = @($agRes.agents)
+        $newKey = (($newList | ForEach-Object { "$($_.id):$($_.label):$($_.exists)" }) -join "|")
+        if ($newKey -ne $script:evoAgentsKey) {
+          $script:evoAgents = $newList
+          $script:evoAgentsKey = $newKey
+          Render-EvoAgents
+        }
       }
     }
   }
