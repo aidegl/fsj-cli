@@ -85,6 +85,8 @@ test('规则：合规文档零违规；四项缺失、时间格式、键名、�
   assert.deepEqual(codes(swapped), ['time_order']);
   const utc = checkText(`---\nuser_rowid: ${A}\nctime: 2026-05-01 09:07\nutime: 2026-05-03 18:45\naliases: [甲]\n---\n`, { rel: 'a.md', home: null, roster, prevText: `---\nuser_rowid: ${A}\nctime: 2026-05-01 09:07\nutime: 2026-05-03 18:45\naliases: [甲]\n---\n正文\r\n` });
   assert.deepEqual(codes(utc), ['stale_utime'], '只差换行符不算内容没改——换行符归一后正文不同才算改');
+  const cap = checkText(`---\nUser Rowid: ${A}\nctime: 2026-05-01 09:07 # 顺便带个尾注\nutime: 2026-05-03 18:45\naliases: [甲]\n---\n`, { rel: 'a.md', home: null, roster });
+  assert.deepEqual(codes(cap), ['bad_key', 'missing_user_rowid', 'bad_ctime'], '含空格/大写的键名、带尾注的时间都要拦');
 });
 
 test('身份号：拼音/工牌号、ERP 成员表编号、名单外、据点归属逐条报出；据点宪法自报的号算在册', () => {
@@ -166,11 +168,13 @@ test('一键修复（预演不落盘）：四项按 Git 真实提交分钟补齐
   const m = fixAll({ cwd: repo, targets: ['agents/108/001·jia/workspace/notes-plain.md', 'shared/notes-crlf.md', 'shared/notes-erp.md', 'agents/108/002·yi/workspace/notes-other.md', 'shared/notes-cn-key.md'], rosterPath, apply: false });
   assert.equal(readFileSync(p('shared/notes-crlf.md'), 'utf8'), before);
   const e = Object.fromEntries(m.entries.map(x => [x.path, x]));
-  assert.deepEqual(Object.keys(e).sort(), ['agents/108/001·jia/workspace/notes-plain.md', 'agents/108/002·yi/workspace/notes-other.md', 'shared/notes-crlf.md', 'shared/notes-erp.md']);
+  assert.deepEqual(Object.keys(e).sort(), ['agents/108/001·jia/workspace/notes-plain.md', 'shared/notes-crlf.md', 'shared/notes-erp.md'], '别人的据点里写着甲的身份号：只列待核，不自动改');
+  assert.deepEqual(m.held.map(h => [h.path, h.kind, h.before, h.after]), [['agents/108/002·yi/workspace/notes-other.md', 'cross', A, B]]);
+  assert.equal(readFileSync(p('agents/108/002·yi/workspace/notes-other.md'), 'utf8').includes('user_rowid: ' + B), false, '没点头之前一个字都不改');
+  assert.ok(m.summary.exempt_changed === 0);
   assert.equal(e['agents/108/001·jia/workspace/notes-plain.md'].after_header, `---\nuser_rowid: ${A}\nctime: 2026-05-03 18:45\nutime: 2026-05-03 18:45\naliases: [纯文档没有头]\n---\n\n`);
   assert.equal(e['shared/notes-crlf.md'].after_header, `\uFEFF---\r\nuser_rowid: ${A}\r\nctime: 2026-05-03 18:45\r\nutime: 2026-05-03 18:45\r\naliases: [带旧键的笔记]\r\n---\r\n`);
   assert.ok(e['shared/notes-erp.md'].after_header.includes('user_rowid: ' + A));
-  assert.ok(e['agents/108/002·yi/workspace/notes-other.md'].after_header.includes('user_rowid: ' + B));
   const cnManual = m.manual.find(x => x.path === 'shared/notes-cn-key.md');
   assert.ok(cnManual && cnManual.notes.some(x => x.includes('中文键名')), JSON.stringify(m.manual));
 });
@@ -182,7 +186,8 @@ test('一键修复（实跑）＋撤销：改完能过检查，正文不变，�
   const m = fixAll({ cwd: repo, targets: ['.'], rosterPath, apply: true, reportPath: report });
   assert.equal(m.applied, true); assert.equal(m.summary.changed, m.entries.length);
   const r = checkAll({ cwd: repo, targets: ['.'], rosterPath });
-  assert.deepEqual(r.files.filter(f => !f.ok).map(f => f.path), ['shared/notes-cn-key.md']);
+  assert.deepEqual(r.files.filter(f => !f.ok).map(f => f.path).sort(), ['agents/108/002·yi/workspace/notes-other.md', 'shared/notes-cn-key.md'], '跨人待核的没改，所以仍不合规');
+  assert.ok(r.outposts.some(o => o.name === '001·jia' && o.files === 3 && o.over_limit === false), JSON.stringify(r.outposts));
   const plain = readFileSync(p('agents/108/001·jia/workspace/notes-plain.md'), 'utf8');
   assert.equal(plain, `---\nuser_rowid: ${A}\nctime: 2026-05-03 18:45\nutime: 2026-05-03 18:45\naliases: [纯文档没有头]\n---\n\n# 纯文档没有头\n\n第二行\n`);
   assert.equal(readFileSync(p('shared/notes-crlf.md'), 'utf8').endsWith('---\r\n# 带旧键的笔记\r\n正文\r\n'), true);
@@ -259,7 +264,7 @@ test('命令行：不合规退出码 1、合规 0、用法错误 2，--json 出�
 
 test('planFix 单元：别名取一级标题（太长截到第一个分隔符）；定不了作者的不乱填', () => {
   const homeB = { name: '002·yi', rowid: B, cn: '乙' };
-  const r1 = planFix({ text: `---\nuser_rowid: gongsunrui\nctime: 2026-05-01\nutime: 2026-05-03\n---\n# 某方案：${'很长'.repeat(20)}的标题（附说明）\n正文\n`, rel: 'plan.md', home: homeB, roster, gitTimes: ['2026-05-03 18:45'], fileTimes: null });
+  const r1 = planFix({ text: `---\nuser_rowid: gongsunrui\nctime: 2026-05-03\n---\n# 某方案：${'很长'.repeat(20)}的标题（附说明）\n正文\n`, rel: 'plan.md', home: homeB, roster, gitTimes: ['2026-05-03 18:45'], fileTimes: null });
   assert.ok(r1.text.includes('user_rowid: ' + B) && r1.text.includes('ctime: 2026-05-03 18:45') && r1.text.includes('aliases: [某方案]'), r1.text);
   const r2 = planFix({ text: `---\nctime: 2026-05-01 09:07\nutime: 2026-05-03 18:45\naliases: [favicon 404]\n---\n正文\n`, rel: 'no-id.md', home: null, roster });
   assert.equal(r2.text.includes('user_rowid'), false);
@@ -276,4 +281,70 @@ test('跨仓传绝对路径检查：当前目录在别的仓库时仍按目标�
   const r = checkAll({ cwd: other, targets: [p('shared/notes-good.md')], rosterPath });
   assert.equal(r.checked, 1);
   assert.equal(r.failed, 0);
+});
+
+test('跨人待核：默认只列不改；点头后加 --with-cross 才改成据点主人的；错表编号对得上据点主人的直接换', () => {
+  const t = `---\nuser_rowid: ${A}\nctime: 2026-05-01 09:07\nutime: 2026-05-03 18:45\naliases: [别人的笔记]\n---\n正文\n`;
+  const homeB = { name: '002·yi', rowid: B, cn: '乙' };
+  const held = planFix({ text: t, rel: 'notes-other.md', home: homeB, roster });
+  assert.equal(held.held[0].kind, 'cross'); assert.equal(held.text, t); assert.equal(held.edits.length, 0);
+  const ok = planFix({ text: t, rel: 'notes-other.md', home: homeB, roster, allowOwnerRewrite: true });
+  assert.equal(ok.held.length, 0);
+  assert.ok(ok.text.includes('user_rowid: ' + B));
+  assert.deepEqual(ok.edits.map(x => `${x.kind}:${x.why}`), ['identity:owner']);
+  const erpMine = planFix({ text: t.replace(A, E2), rel: 'notes-other.md', home: homeB, roster });
+  assert.deepEqual(erpMine.edits.map(x => `${x.kind}:${x.why}:${x.after}`), [`identity:erp:${B}`]);
+  const erpOther = planFix({ text: t.replace(A, E1), rel: 'notes-other.md', home: homeB, roster });
+  assert.equal(erpOther.held[0].kind, 'cross');
+});
+
+test('据点身份号没定（如 038 写着 TBD）：这个据点的文件整份不动，单列出来并附名单里的号供核实', () => {
+  const C = '44444444-4444-4444-8444-444444444444';
+  const roster38 = join(tmp, 'teams38.json');
+  writeFileSync(roster38, JSON.stringify({ members: [
+    { no: '1', cn_name: '甲', user_rowid: A, erp_rowid: E1 },
+    { no: '2', cn_name: '乙', user_rowid: B, erp_rowid: E2 },
+    { no: '038', cn_name: '月', user_rowid: C, erp_rowid: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' },
+  ] }));
+  mk('agents/108/038·yue/AGENTS.md', `---\nuser_rowid: tbd-待hap建户\nno: "38"\ncn_name: 月\n---\n\n# 月的宪法\n`);
+  mk('agents/108/038·yue/workspace/log.md', '没有头的日志\n');
+  commit('038 据点');
+  const m = fixAll({ cwd: repo, targets: ['agents/108/038·yue'], rosterPath: roster38, apply: true });
+  assert.deepEqual(m.entries, []);
+  assert.deepEqual(m.held.map(h => [h.kind, h.after]), [['home_tbd', C], ['home_tbd', C]]);
+  assert.equal(readFileSync(p('agents/108/038·yue/workspace/log.md'), 'utf8'), '没有头的日志\n');
+});
+
+test('时间不造假：声明的创建日期比本仓库首次提交还早（迁入旧档）就不乱填、单列出来；缺的 utime 按真实提交分钟补', () => {
+  mk('shared/old-doc.md', `---\nuser_rowid: ${A}\nctime: 2020-01-02\naliases: [迁入旧档]\n---\n正文\n`);
+  commit('迁入旧档', '2026-05-06T08:20:10+08:00');
+  const m = fixAll({ cwd: repo, targets: ['shared/old-doc.md'], rosterPath, apply: false });
+  const e = m.entries[0];
+  assert.ok(e.after_header.includes('ctime: 2020-01-02\n'), e.after_header);
+  assert.ok(e.after_header.includes('utime: 2026-05-06 08:20'), e.after_header);
+  assert.ok(m.manual[0].notes.some(n => n.includes('比本仓库第一次提交') && n.includes('不乱填')), JSON.stringify(m.manual));
+});
+
+test('aliases 只有英文名时从一级标题补一个中文名，原有的保留、正文一字不动；正文一级标题也没中文的留给人', () => {
+  const homeA = { name: '001·jia', rowid: A, cn: '甲' };
+  const r1 = planFix({ text: `---\nuser_rowid: ${A}\nctime: 2026-05-01 09:07\nutime: 2026-05-03 18:45\naliases: [session-log]\n---\n\n# 甲的交接班记录\n`, rel: 'session-log.md', home: homeA, roster });
+  assert.ok(r1.text.includes('aliases: [session-log, 甲的交接班记录]\n'), r1.text);
+  assert.ok(r1.text.endsWith('---\n\n# 甲的交接班记录\n'));
+  const r2 = planFix({ text: `---\nuser_rowid: ${A}\nctime: 2026-05-01 09:07\nutime: 2026-05-03 18:45\naliases: [session-log]\n---\n\n# Session Log\n`, rel: 'session-log.md', home: homeA, roster });
+  assert.equal(r2.text.includes('甲的交接班记录'), false);
+  assert.ok(r2.manual.some(m => m.includes('没有中文名')));
+});
+
+test('被 .gitignore 排除的文件不查；--tmp-check 报得出各据点 workspace/tmp 残留', () => {
+  mk('shared/ignored.md', '被忽略的文档，没有头\n');
+  writeFileSync(p('.gitignore'), 'shared/ignored.md\n');
+  commit('忽略规则');
+  const r = checkAll({ cwd: repo, targets: ['shared'], rosterPath });
+  assert.equal(r.files.some(f => f.path === 'shared/ignored.md'), false);
+  assert.ok(r.skipped.some(s => s.path === 'shared/ignored.md' && s.reason.includes('.gitignore')));
+  mk('agents/108/001·jia/workspace/tmp/scratch.mjs', 'x');
+  const h = checkAll({ cwd: repo, targets: ['agents/108/001·jia'], rosterPath, tmpCheck: true });
+  const o = h.outposts.find(x => x.name === '001·jia');
+  assert.equal(o.tmp_files, 1); assert.deepEqual(o.tmp_examples, ['workspace/tmp/scratch.mjs']);
+  rmSync(p('agents/108/001·jia/workspace/tmp'), { recursive: true, force: true });
 });

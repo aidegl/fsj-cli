@@ -1,9 +1,10 @@
-// md-check.mjs — 文档头安检门：查 .md 开头的文档头合不合规，能一键修、能装进 Git 提交前钩子
-// 入口：fsj check md [--staged | <路径>...] [--json]          只查，不合规退出码 1
-//       fsj check md --fix [--dry-run] [--staged | <路径>...]  修文档头（先 --dry-run 预演）
-//       fsj check md --restore <清单.json>                    按清单撤销一次修复
+// md-check.mjs — 文档头安检门：查 .md 开头的文档头合不合规，能一键修（可撤销）、能装进 Git 提交前钩子
+// 入口：fsj check md [--staged | <路径>...] [--tmp-check] [--json]      只查，不合规退出码 1
+//       fsj check md --fix [--dry-run] [--with-cross] [--summary 复核单.md] [--report 清单.json] [--staged | <路径>...]
+//                                                                         修文档头（先 --dry-run 预演，过审再实跑）
+//       fsj check md --restore <清单.json>                               按清单撤销一次修复
 //       fsj check md --install-hook | --uninstall-hook [仓库路径]
-// 规矩正身：全队 CLAUDE.md「MD编辑排版建档规范」＋ 047《无情判官起手方案》五条红线；本文件是它的机检实现，
+// 规矩正身：全队 CLAUDE.md「MD编辑排版建档规范」＋ 047《FSJ文档维护规范》《判官实测验收清单》；本文件是它的机检实现，
 // 格物单（gewu.mjs --md）与提交钩子都走同一套规则。
 import { readFileSync, writeFileSync, existsSync, statSync, readdirSync, mkdirSync, unlinkSync, chmodSync } from 'node:fs';
 import { join, dirname, resolve, relative, basename } from 'node:path';
@@ -16,9 +17,8 @@ export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 const KEY_RE = /^[a-z][a-z0-9_]*$/;
 const CJK_RE = /[\u3400-\u9fff\u3040-\u30ff]/;
 const FIXED_NAMES = new Set(['agents.md', 'claude.md', 'skill.md', 'readme.md']);
-const SEAT_CONTAINERS = ['agents'];
 const MAX_BUF = 512 * 1024 * 1024;
-// 这些目录里的 .md 不归安检门管：外部独立仓库、归档、临时、第三方包、构建产物、工具自己的产物
+// 这些目录里的 .md 不归安检门管：外部独立仓库、归档、临时、第三方包、构建产物、编辑器自己的配置
 export const EXEMPT_DIRS = new Set(['.git', 'node_modules', 'archive', 'tmp', '.obsidian', '.playwright-mcp', 'dist', '.next', '.venv', 'venv', '__pycache__']);
 export const FILE_LIMIT = 100;
 const ROSTER_PATH = fileURLToPath(new URL('../../config/teams.json', import.meta.url));
@@ -34,6 +34,7 @@ const isInside = (child, parent) => {
   return c === p || c.startsWith(p.endsWith('\\') ? p : p + '\\');
 };
 const normEol = (s) => s.replace(/\r\n/g, '\n');
+const uniq = (arr) => [...new Set(arr)];
 
 // ---------- 文档头解析（只认顶层键；缩进行与「- 」行算上一层键的内容） ----------
 export function splitLines(text) {
@@ -119,7 +120,7 @@ export function checkText(text, ctx) {
 
   const seen = new Map();
   for (const k of keys) {
-    if (k.name === 'usr_rowid') { bad('old_key', `用了旧键「usr_rowid」，改名为「user_rowid」`, k.lineNo); continue; }
+    if (k.name === 'usr_rowid') { bad('old_key', '用了旧键「usr_rowid」，改名为「user_rowid」', k.lineNo); continue; }
     if (seen.has(k.name)) bad('dup_key', `键「${k.name}」重复出现（第 ${seen.get(k.name)} 行已经有），只能留一个`, k.lineNo);
     else seen.set(k.name, k.lineNo);
     if (!KEY_RE.test(k.name)) {
@@ -150,7 +151,9 @@ export function checkText(text, ctx) {
     const k = firstKey(name); timeKeys[name] = k;
     const label = name === 'ctime' ? '创建' : '最后更新';
     if (!k) { bad('missing_' + name, `缺 ${name}（${label}时间，写成「2026-12-13 19:49」：北京时间、精确到分、不带秒和时区）`); continue; }
-    if (!TIME_RE.test(String(k.value ?? '').trim())) bad('bad_' + name, `${name} 写成了「${String(k.value ?? '').trim().slice(0, 40)}」，要写成「2026-12-13 19:49」（北京时间、精确到分、不带秒和时区）`, k.lineNo);
+    const raw = String(k.raw ?? '').trim();
+    const unq = (/^"([^"]*)"$/.exec(raw) || /^'([^']*)'$/.exec(raw))?.[1] ?? raw;
+    if (!TIME_RE.test(unq)) bad('bad_' + name, `${name} 写成了「${raw.slice(0, 40)}」，要写成「2026-12-13 19:49」（北京时间、精确到分、不带秒和时区、不带尾注）`, k.lineNo);
   }
   if (timeKeys.ctime && timeKeys.utime && TIME_RE.test(String(timeKeys.ctime.value).trim()) && TIME_RE.test(String(timeKeys.utime.value).trim())
     && String(timeKeys.ctime.value).trim() > String(timeKeys.utime.value).trim()) bad('time_order', 'ctime 比 utime 还晚（创建时间不可能晚于最后更新时间），两个写反了', timeKeys.ctime.lineNo);
@@ -190,11 +193,12 @@ export function loadRoster(path = process.env.FSJ_TEAMS_JSON || ROSTER_PATH) {
       path, generated: t.generated, count: members.length,
       byRowid: new Map(members.map(m => [String(m.user_rowid).toLowerCase(), m])),
       byErp: new Map(members.filter(m => m.erp_rowid).map(m => [String(m.erp_rowid).toLowerCase(), m])),
+      bySeat: new Map(members.filter(m => m.seat_key || m.no).map(m => [String(m.seat_key || m.no).padStart(3, '0'), m])),
     };
-  } catch (e) { return { path, error: e.message, count: 0, byRowid: new Map(), byErp: new Map() }; }
+  } catch (e) { return { path, error: e.message, count: 0, byRowid: new Map(), byErp: new Map(), bySeat: new Map() }; }
 }
 
-export function createHomeResolver() {
+export function createHomeResolver(roster = null) {
   const cache = new Map();
   const readDecl = (dir) => {
     if (cache.has(dir)) return cache.get(dir);
@@ -205,7 +209,7 @@ export function createHomeResolver() {
       let fm; try { fm = parseFrontmatter(readFileSync(p, 'utf8')); } catch { continue; }
       const id = fm.keys.find(k => k.name === 'user_rowid') || fm.keys.find(k => k.name === 'usr_rowid');
       const cn = fm.keys.find(k => k.name === 'cn_name') || fm.keys.find(k => k.name === 'usr_name');
-      home = { dir, name: basename(dir), rowid: id ? String(id.value ?? '').trim() : '', cn: cn ? String(cn.value ?? '').trim() : '', declFile: p };
+      home = { dir, name: basename(dir), rowid: id ? String(id.value ?? '').trim() : '', cn: cn ? String(cn.value ?? '').trim() : '', declFile: p, rosterRowid: '' };
       break;
     }
     cache.set(dir, home);
@@ -218,6 +222,11 @@ export function createHomeResolver() {
     if (seg[0] !== 'agents' || seg.length < 2) return null;
     let home = seg.length >= 3 ? readDecl(join(repoRoot, 'agents', seg[1], seg[2])) : null;
     if (!home) home = readDecl(join(repoRoot, 'agents', seg[1]));
+    if (home && !home.rosterRowid) {
+      const no = /^(\d{1,3})/.exec(basename(home.dir));
+      const m = roster && no ? roster.bySeat.get(no[1].padStart(3, '0')) : null;
+      home.rosterRowid = m ? String(m.user_rowid) : '';
+    }
     return home;
   };
 }
@@ -232,6 +241,33 @@ function countFiles(dir) {
     else if (e.isFile()) n++;
   }
   return n;
+}
+
+// 据点 workspace/tmp/ 里还留着多少文件（「完事必清空」专项）
+function countTmp(dir) {
+  const start = join(dir, 'workspace', 'tmp');
+  let n = 0; const examples = [];
+  const walk = (d) => {
+    let ents; try { ents = readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of ents) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) { if (e.name === '.git' || e.name === 'node_modules') continue; walk(p); }
+      else if (e.isFile()) { n++; if (examples.length < 3) examples.push(toPosix(relative(dir, p))); }
+    }
+  };
+  walk(start);
+  return { n, examples };
+}
+
+function outpostRows(homes, repoRoot, fileLimit, withTmp) {
+  const rows = [];
+  for (const home of homes.values()) {
+    const files = countFiles(home.dir);
+    const row = { name: home.name, dir: repoRoot ? toPosix(relative(repoRoot, home.dir)) : home.dir, files, over_limit: files > fileLimit };
+    if (withTmp) { const t = countTmp(home.dir); row.tmp_files = t.n; row.tmp_examples = t.examples; }
+    rows.push(row);
+  }
+  return rows.sort((a, b) => b.files - a.files);
 }
 
 // ---------- git 与文件收集 ----------
@@ -252,19 +288,29 @@ function stagedEntries(repoRoot) {
     const st = toks[i][0]; if (!st) continue;
     const a = toks[++i]; let cur = a;
     if (st === 'R' || st === 'C') cur = toks[++i];
-    if (cur && /\.md$/i.test(cur)) out.push({ rel: cur, abs: join(repoRoot, cur), status: st, prevRel: a, isNew: st === 'A' || st === 'R' || st === 'C' });
+    if (cur && /\.md$/i.test(cur)) out.push({ rel: cur, abs: join(repoRoot, cur), status: st, prevRel: a, isNew: st === 'A' || st === 'R' || st === 'C', repo: repoRoot });
   }
   return out;
 }
 
-function stagedText(repoRoot, rel) {
-  const r = gitRun(repoRoot, ['show', ':' + rel]);
-  return r.status === 0 ? r.stdout.toString('utf8') : null;
-}
-
-function headText(repoRoot, rel) {
-  const r = gitRun(repoRoot, ['show', 'HEAD:' + rel]);
-  return r.status === 0 ? r.stdout.toString('utf8') : null;
+// 一次进程读一批 Git 对象（「:路径」= 暂存区里的版本，「HEAD:路径」= 上次提交的版本）；读不到的记成 null
+function readBlobs(repoRoot, specs) {
+  const out = new Map();
+  if (!specs.length) return out;
+  const r = gitRun(repoRoot, ['cat-file', '--batch'], specs.join('\n') + '\n');
+  if (r.status !== 0) throw new Error('git cat-file 跑不了：' + r.stderr.toString().trim());
+  const buf = r.stdout; let pos = 0;
+  for (const spec of specs) {
+    const nl = buf.indexOf(10, pos);
+    if (nl < 0) { out.set(spec, null); break; }
+    const m = /^[0-9a-f]+ \S+ (\d+)$/.exec(buf.slice(pos, nl).toString('utf8'));
+    pos = nl + 1;
+    if (!m) { out.set(spec, null); continue; }
+    const size = Number(m[1]);
+    out.set(spec, buf.slice(pos, pos + size).toString('utf8'));
+    pos += size + 1;
+  }
+  return out;
 }
 
 function trackedSet(repoRoot) {
@@ -275,7 +321,7 @@ function trackedSet(repoRoot) {
 
 function ignoredOf(repoRoot, rels) {
   if (!rels.length) return new Set();
-  const r = gitRun(repoRoot, ['check-ignore', '-z', '--stdin'], rels.join('\0') + '\0');
+  const r = gitRun(repoRoot, ['check-ignore', '--stdin', '-z'], rels.join('\0') + '\0');
   return new Set(r.stdout.toString('utf8').split('\0').filter(Boolean));
 }
 
@@ -319,25 +365,19 @@ function walkDir(dir, base, out, skipped) {
   }
 }
 
-export function collect({ cwd = process.cwd(), staged = false, targets = [] }) {
-  const files = []; const skipped = [];
+export function collect({ cwd = process.cwd(), staged = false, targets = [], repoRoot: rootHint = null }) {
+  const files = []; const skipped = []; const dirTargets = [];
   if (staged) {
-    const repoRoot = repoRootOf(cwd);
+    const repoRoot = rootHint || repoRootOf(cwd);
     if (!repoRoot) throw new Error('当前目录不在 git 仓库里，--staged 用不了');
     for (const e of stagedEntries(repoRoot)) {
       const why = exemptReason(e.abs, repoRoot);
       if (why) skipped.push({ path: e.rel, reason: why }); else files.push(e);
     }
-    return { repoRoot, files, skipped };
+    return { repoRoot, files, skipped, dirTargets };
   }
   const roots = targets.length ? targets.map(t => resolve(cwd, t)) : [resolve(cwd)];
   let repoRoot = null;
-  for (const root of roots) {
-    let st; try { st = statSync(root); } catch { throw new Error('路径不存在：' + root); }
-    const rootRepo = repoRootOf(st.isDirectory() ? root : dirname(root));
-    if (!repoRoot && rootRepo) repoRoot = rootRepo;
-  }
-  if (!repoRoot) repoRoot = repoRootOf(cwd);
   const trackedCache = new Map();
   const getTracked = (r) => {
     if (!r) return null;
@@ -345,21 +385,38 @@ export function collect({ cwd = process.cwd(), staged = false, targets = [] }) {
     return trackedCache.get(r);
   };
   for (const root of roots) {
-    const st = statSync(root);
-    const rootRepo = repoRootOf(st.isDirectory() ? root : dirname(root));
-    const base = rootRepo || (st.isDirectory() ? root : dirname(root));
+    let st; try { st = statSync(root); } catch { throw new Error('路径不存在：' + root); }
+    const isDir = st.isDirectory();
+    const rootRepo = repoRootOf(isDir ? root : dirname(root));
+    if (!repoRoot && rootRepo) repoRoot = rootRepo;
+    const base = rootRepo || (isDir ? root : dirname(root));
     const tracked = getTracked(rootRepo);
     const list = [];
-    if (st.isDirectory()) walkDir(root, base, list, skipped); else if (/\.md$/i.test(root)) list.push(root);
+    if (isDir) { dirTargets.push(root); walkDir(root, base, list, skipped); } else if (/\.md$/i.test(root)) list.push(root);
     for (const abs of list) {
       const why = exemptReason(abs, base);
       const rel = toPosix(relative(base, abs));
       if (why) { skipped.push({ path: rel, reason: why }); continue; }
       const isTracked = tracked ? tracked.has(rel) : null;
-      files.push({ abs, rel, status: isTracked === null ? '?' : isTracked ? 'M' : 'A', prevRel: rel, isNew: isTracked === null ? null : !isTracked });
+      files.push({ abs, rel, repo: rootRepo, status: isTracked === null ? '?' : isTracked ? 'M' : 'A', prevRel: rel, isNew: isTracked === null ? null : !isTracked });
     }
   }
-  return { repoRoot, files, skipped };
+  // 被 .gitignore 排除的进不了仓库，也就不过安检门
+  const ignoredFiles = new Set();
+  const byRepo = new Map();
+  for (const f of files) { if (!f.repo) continue; const arr = byRepo.get(f.repo) || []; arr.push(f); byRepo.set(f.repo, arr); }
+  for (const [repo, arr] of byRepo) {
+    const ig = ignoredOf(repo, arr.map(f => toPosix(relative(repo, f.abs))));
+    for (const f of arr) if (ig.has(toPosix(relative(repo, f.abs)))) ignoredFiles.add(f);
+  }
+  if (ignoredFiles.size) {
+    for (let i = files.length - 1; i >= 0; i--) {
+      if (!ignoredFiles.has(files[i])) continue;
+      skipped.push({ path: files[i].rel, reason: '被 .gitignore 排除，不进仓库' });
+      files.splice(i, 1);
+    }
+  }
+  return { repoRoot, files, skipped, dirTargets };
 }
 
 // 一次读完全仓提交史：每个文件名 -> 提交分钟（北京时间，旧→新），改名跟着走
@@ -390,20 +447,27 @@ function fsTimes(abs) {
   return { birth: bjMinute(Math.floor(birth / 60000) * 60000), mtime: bjMinute(Math.floor(mt / 60000) * 60000) };
 }
 
-export function checkAll({ cwd = process.cwd(), staged = false, targets = [], rosterPath, fileLimit = FILE_LIMIT } = {}) {
+const isModified = (f) => f.status === 'M' || f.status === 'R' || f.status === 'C';
+
+export function checkAll({ cwd = process.cwd(), staged = false, targets = [], rosterPath, fileLimit = FILE_LIMIT, repoRoot: rootHint = null, tmpCheck = false } = {}) {
   const roster = loadRoster(rosterPath);
   if (roster.error) throw new Error(`成员名单读不到（${roster.path}）：${roster.error}`);
-  const { repoRoot, files, skipped } = collect({ cwd, staged, targets });
-  const homeOf = createHomeResolver();
-  const counts = new Map(); const out = [];
+  const { repoRoot, files, skipped, dirTargets } = collect({ cwd, staged, targets, repoRoot: rootHint });
+  const homeOf = createHomeResolver(roster);
+  const blobs = staged ? readBlobs(repoRoot, files.map(f => ':' + f.rel)) : null;
+  const prevFiles = staged ? files.filter(isModified) : [];
+  const heads = prevFiles.length ? readBlobs(repoRoot, prevFiles.map(f => 'HEAD:' + f.prevRel)) : null;
+  const counts = new Map(); const homes = new Map(); const out = [];
   for (const f of files) {
+    const repo = f.repo || repoRoot;
     let text;
     try {
-      text = staged ? stagedText(repoRoot, f.rel) : readFileSync(f.abs, 'utf8');
+      text = staged ? blobs.get(':' + f.rel) : null;
       if (text == null) text = readFileSync(f.abs, 'utf8');
     } catch (e) { out.push({ path: f.rel, status: f.status, ok: false, violations: [{ code: 'unreadable', line: 1, message: '读不了文件：' + e.message }], hints: [] }); continue; }
-    const home = homeOf(f.abs, repoRoot);
-    const prevText = staged && (f.status === 'M' || f.status === 'R' || f.status === 'C') ? headText(repoRoot, f.prevRel) : null;
+    const home = homeOf(f.abs, repo);
+    if (home) homes.set(home.dir, home);
+    const prevText = heads && isModified(f) ? heads.get('HEAD:' + f.prevRel) : null;
     let homeCount = null;
     if (f.isNew && home && UUID_RE.test(home.rowid)) {
       if (!counts.has(home.dir)) counts.set(home.dir, countFiles(home.dir));
@@ -412,7 +476,9 @@ export function checkAll({ cwd = process.cwd(), staged = false, targets = [], ro
     const r = checkText(text, { abs: f.abs, rel: f.rel, isNew: f.isNew === true, enforceFilename: f.isNew !== null, home, roster, prevText, fileLimit, homeCount });
     out.push({ path: f.rel, status: f.status, ok: r.violations.length === 0, violations: r.violations, hints: r.hints });
   }
-  return { repo_root: repoRoot, staged, file_limit: staged ? fileLimit : null, checked: out.length, failed: out.filter(x => !x.ok).length, files: out, skipped };
+  const res = { repo_root: repoRoot, staged, file_limit: staged ? fileLimit : null, checked: out.length, failed: out.filter(x => !x.ok).length, files: out, skipped };
+  if (!staged && dirTargets.length && homes.size) res.outposts = outpostRows(homes, repoRoot, fileLimit, tmpCheck);
+  return res;
 }
 
 // ---------- 一键修复 ----------
@@ -422,15 +488,14 @@ function parseTimeLoose(v) {
   const y = +m[1]; const mo = +m[2]; const d = +m[3];
   const real = new Date(Date.UTC(y, mo - 1, d));
   if (real.getUTCFullYear() !== y || real.getUTCMonth() !== mo - 1 || real.getUTCDate() !== d) return null;
-  if (m[4] === undefined) return { date: `${y}-${pad(mo)}-${pad(d)}`, minute: null };
-  const hh = +m[4]; const mi = +m[5]; const ss = m[6] ? +m[6] : 0; const tz = m[7];
+  const date = `${y}-${pad(mo)}-${pad(d)}`;
+  if (m[4] === undefined) return { date, minute: null };
+  const hh = +m[4]; const mi = +m[5]; const tz = m[7];
   if (hh > 23 || mi > 59) return null;
-  let text = `${y}-${pad(mo)}-${pad(d)} ${pad(hh)}:${pad(mi)}`;
-  if (tz && !/^[+-]0?8:?00$/.test(tz)) {
-    const off = tz === 'Z' ? 0 : ((+tz.slice(1, 3)) * 60 + (tz[4] === ':' ? +tz.slice(5, 7) : +tz.slice(3, 5))) * (tz[0] === '-' ? -1 : 1);
-    text = bjMinute(Date.UTC(y, mo - 1, d, hh, mi, ss) - off * 60000);
-  }
-  return { date: text.slice(0, 10), minute: text.slice(11) };
+  if (!tz || /^[+-]0?8:?00$/.test(tz)) return { date, minute: `${pad(hh)}:${pad(mi)}` };
+  const offMin = (tz === 'Z' ? 0 : ((+tz.slice(1, 3)) * 60 + (tz[4] === ':' ? +tz.slice(5, 7) : +tz.slice(3, 5)))) * (tz[0] === '-' ? -1 : 1);
+  const t = bjMinute(Date.UTC(y, mo - 1, d, hh, mi) - offMin * 60000);
+  return { date: t.slice(0, 10), minute: t.slice(11) };
 }
 
 function cleanTitle(s) {
@@ -442,17 +507,22 @@ function cleanTitle(s) {
   return s.slice(0, 60);
 }
 
-function deriveTitle(text, p, rel) {
+// 取正文第一个一级标题当标题；cjkOnly 时只要带中文的，找不到返回空串
+function firstTitle(text, p, { cjkOnly = false } = {}) {
   const src = text.slice(p.bom ? 1 : 0);
   const lines = p.closed ? splitLines(text.slice(p.bodyStart)) : splitLines(src);
-  let fence = false;
+  let fence = false; let first = '';
   for (const l of lines.slice(0, 80)) {
     if (/^\s*(```|~~~)/.test(l.text)) { fence = !fence; continue; }
     if (fence) continue;
     const m = /^#\s+(.+?)\s*$/.exec(l.text);
-    if (m) { const t = cleanTitle(m[1]); if (t) return t; }
+    if (!m) continue;
+    const t = cleanTitle(m[1]);
+    if (!t) continue;
+    if (CJK_RE.test(t)) return t;
+    if (!first) first = t;
   }
-  return basename(rel).replace(/\.md$/i, '');
+  return cjkOnly ? '' : first;
 }
 
 const yamlItem = (s) => (/^[^\s\[\]{},#'"%@`&*!|>-][^,:\[\]{}#]*$/.test(s) ? s : JSON.stringify(s));
@@ -463,7 +533,7 @@ function rebuildText(text, p, actions, addLines) {
   const src = p.bom ? text.slice(1) : text;
   const bom = p.bom ? '\uFEFF' : '';
   if (!p.has) {
-    const sep = src.startsWith('\n') || src.startsWith('\r\n') ? '' : eol;
+    const sep = src.startsWith('\r') || src.startsWith('\n') ? '' : eol;
     return bom + ['---', ...addLines, '---', ''].join(eol) + sep + src;
   }
   const L = p.lines;
@@ -480,122 +550,207 @@ function rebuildText(text, p, actions, addLines) {
   return bom + L[0].text + (L[0].eol || eol) + body + add + src.slice(L[p.closeIdx].start);
 }
 
-// 给一份文件定修法：能自动改的写进 actions/addLines，定不了的写进 manual
-export function planFix({ text, rel, abs, home, roster, gitTimes = null, fileTimes = null, prevText = null, nowText = nowBj() }) {
+const EDIT_LABEL = {
+  'identity:erp': '错表：ERP 成员表编号换成 HAP 用户表 UUID',
+  'identity:placeholder': '身份号不是 UUID（拼音/工牌占位），换成据点主人的',
+  'identity:owner': '身份号是别人的，换成据点主人的',
+  'identity:missing': '补 user_rowid（据点主人）',
+  'old_key:rename': '旧键 usr_rowid 改名为 user_rowid',
+  'time:missing': '补上缺的时间',
+  'time:date': '只写了日期的补成分钟',
+  'time:precision': '时间改成精确到分',
+  'time:unparsed': '认不出的时间写法重写',
+  'time:swap': 'ctime 与 utime 写反，对调',
+  'time:stale': '内容改了 utime 没动，更新到这次修改',
+  'alias:missing': '补 aliases（取自一级标题）',
+  'alias:add_cjk': 'aliases 里没有中文名，补一个（取自一级标题）',
+  'dup:dup': '删掉重复的键',
+  'dup:old_key': '删掉旧键 usr_rowid（已有 user_rowid）',
+};
+const editLabel = (x) => EDIT_LABEL[`${x.kind}:${x.why}`] || `${x.kind}:${x.why}`;
+
+// 给一份文件定修法：能自动改的写进 edits，定不了的写进 manual，不该机器拍板的写进 held（整份不动）
+export function planFix({ text, rel, abs, home, roster, gitTimes = null, fileTimes = null, prevText = null, nowText = nowBj(), allowOwnerRewrite = false }) {
   const p = parseFrontmatter(text);
-  const changes = []; const manual = [];
-  if (p.has && !p.closed) return { text, changes, manual: ['文档头没有收尾的 ---，不敢自动改，请手工补上收尾的 ---'] };
+  const edits = []; const manual = []; const held = []; const covered = new Set();
+  const note = (msg, codes = []) => { manual.push(msg); for (const c of codes) covered.add(c); };
+  const unchanged = () => ({ text, edits: [], manual: uniq(manual), held, before_header: '', after_header: '' });
+  if (p.has && !p.closed) { note('文档头没有收尾的 ---，不敢自动改，请手工补上收尾的 ---'); return unchanged(); }
+
   const actions = new Map(); const add = [];
   const keys = p.keys; const firstKey = (n) => keys.find(k => k.name === n);
-  const inRoster = (id) => UUID_RE.test(id) && (!roster.count || roster.byRowid.has(id.toLowerCase()));
+  const rosterKnown = (id) => UUID_RE.test(id) && (!roster.count || roster.byRowid.has(id.toLowerCase()));
+  const nameOf = (id) => { const m = roster.byRowid.get(String(id).toLowerCase()); return m ? (m.cn_name || m.user_rowid) : ''; };
+  const homeId = home && UUID_RE.test(String(home.rowid || '')) ? String(home.rowid) : null;
+  const isDecl = !!(home && home.declFile && abs && toPosix(resolve(home.declFile)).toLowerCase() === toPosix(resolve(abs)).toLowerCase());
+  const ownerText = () => `文件在「${home.name}」据点里（主人${home.cn ? ' ' + home.cn : ''}）`;
 
-  const homeOk = !!(home && (inRoster(home.rowid) || UUID_RE.test(home.rowid)));
+  // ① 作者身份号：能确定的才改；跨人/历史转交、据点身份号没定的，机器不拍板
   const uk = firstKey('user_rowid'); const ok = firstKey('usr_rowid');
-  const rawIds = [uk, ok].filter(Boolean).map(k => String(k.value ?? '').trim());
-  let rowid = homeOk ? home.rowid : null; let rowidWhy = '';
-  if (!rowid) {
-    const good = rawIds.find(inRoster);
-    const erp = rawIds.map(id => roster.byErp.get(id.toLowerCase())).find(Boolean);
-    if (good) rowid = good;
-    else if (erp) { rowid = erp.user_rowid; rowidWhy = '身份号从 ERP 成员表编号换成 HAP 用户表 UUID'; }
-  } else rowidWhy = (uk || ok) && rawIds[0] !== rowid ? '身份号改成据点主人的' : '';
-  if (ok) {
-    if (!uk && rowid) { actions.set(ok, { replace: `user_rowid: ${rowid}` }); changes.push('旧键 usr_rowid 改名为 user_rowid'); }
-    else if (uk) { actions.set(ok, { drop: true }); changes.push('删掉旧键 usr_rowid'); }
+  const curRaw = uk ? String(uk.value ?? '').trim() : ''; const oldRaw = ok ? String(ok.value ?? '').trim() : '';
+  const rawIds = [curRaw, oldRaw].filter(Boolean);
+  const uuidId = rawIds.find(x => UUID_RE.test(x));
+  let rowid = homeId; let idWhy = '';
+  if (home && !homeId) {
+    held.push({ kind: 'home_tbd', before: home.rowid || '(空)', after: home.rosterRowid || '', note: `${ownerText()}，据点 AGENTS.md 里的 user_rowid 还是「${home.rowid || '(空)'}」，据点身份号没定，这个据点的文件先不动` + (home.rosterRowid ? `（名单 config/teams.json 里该席位的号是 ${home.rosterRowid}：核实后先回填据点 AGENTS.md，再重跑修复）` : '') });
+    return unchanged();
   }
-  if (uk && rowid && String(uk.value ?? '').trim() !== rowid) { actions.set(uk, { replace: `user_rowid: ${rowid}` }); changes.push(rowidWhy || '改正 user_rowid'); }
-  if (!uk && !ok && rowid) { add.push(`user_rowid: ${rowid}`); changes.push('补 user_rowid（据点主人）'); }
-  if (!uk && ok && !rowid) manual.push('定不了作者身份号（不在据点里，现有身份号也对不上名单），请本人把 usr_rowid 改成自己的 user_rowid');
-  if (uk && !rowid) manual.push('现有的 user_rowid 不在成员名单里且文件不在任何据点中，请本人改成自己的 36 位 UUID');
-  if (!uk && !ok && !rowid) manual.push('定不了作者身份号（不在据点里，文档里也没有可用的身份号），请本人补 user_rowid');
+  if (uuidId) {
+    const low = uuidId.toLowerCase(); const erp = roster.byErp.get(low);
+    if (erp) {
+      const mapped = String(erp.user_rowid);
+      if (!homeId || mapped.toLowerCase() === homeId.toLowerCase()) { rowid = mapped; idWhy = 'erp'; }
+      else if (allowOwnerRewrite) { rowid = homeId; idWhy = 'owner'; }
+      else { held.push({ kind: 'cross', before: uuidId, after: homeId, owner: home.cn || home.name, note: `${ownerText()}，文档头填的却是 ${nameOf(low) || '别人'} 的 ERP 成员表编号——可能是历史转交的旧文档，也可能只是照别人的头抄的；机器不乱改作者归属，请核对后再定` }); return unchanged(); }
+    } else if (rosterKnown(uuidId)) {
+      if (homeId && low !== homeId.toLowerCase() && !isDecl) {
+        if (allowOwnerRewrite) rowid = homeId;
+        else { held.push({ kind: 'cross', before: uuidId, after: homeId, owner: home.cn || home.name, note: `${ownerText()}，文档头写的却是 ${nameOf(low) || '别人'}的身份号——可能是历史转交的旧文档，也可能只是照别人的头抄的；机器不乱改作者归属，请核对后再定` }); return unchanged(); }
+      } else rowid = uuidId;
+    } else if (homeId && !isDecl) {
+      if (allowOwnerRewrite) rowid = homeId;
+      else { held.push({ kind: 'cross', before: uuidId, after: homeId, owner: home.cn || home.name, note: `${ownerText()}，文档头写的是成员名单外的身份号「${uuidId}」——可能是已离队同事或抄错的号；机器不乱改作者归属，请核对后再定` }); return unchanged(); }
+    } else if (homeId) rowid = uuidId;
+    else note(`现有的 user_rowid「${uuidId}」不在成员名单 config/teams.json 里（名单可能过期：先跑 fsj org build 刷新，或找 01 核实），文件又不在任何据点里，机器不乱改作者`, ['unknown_user_rowid']);
+  } else if (rawIds.length && !homeId) {
+    note(`身份号「${rawIds[0].slice(0, 40)}」不是 36 位 UUID，文件又不在任何据点里，定不了作者：请本人把${ok && !uk ? '旧键 usr_rowid 改名为 user_rowid，并' : ''}填自己的 36 位 UUID`, ['bad_user_rowid']);
+  } else if (!homeId) {
+    note('定不了作者身份号（不在据点里，文档里也没有可用的身份号），请本人补 user_rowid', ['missing_user_rowid']);
+  }
 
+  if (ok) {
+    if (!uk && rowid) { actions.set(ok, { replace: `user_rowid: ${rowid}` }); edits.push({ kind: 'old_key', key: 'user_rowid', before: `usr_rowid: ${oldRaw}`, after: `user_rowid: ${rowid}`, why: 'rename' }); }
+    else if (uk) { actions.set(ok, { drop: true }); edits.push({ kind: 'dup', key: 'usr_rowid', before: `usr_rowid: ${oldRaw}`, after: '(删掉，已有 user_rowid)', why: 'old_key' }); }
+  }
+  if (uk && rowid && curRaw !== rowid) {
+    actions.set(uk, { replace: `user_rowid: ${rowid}` });
+    edits.push({ kind: 'identity', key: 'user_rowid', before: curRaw, after: rowid, why: idWhy || (UUID_RE.test(curRaw) ? 'owner' : 'placeholder') });
+  }
+  if (!uk && !ok && rowid) { add.push(`user_rowid: ${rowid}`); edits.push({ kind: 'identity', key: 'user_rowid', before: '(缺)', after: rowid, why: 'missing' }); }
+
+  // ② 时间：只认 Git 真实提交分钟（暂存模式用文件真实时间）；查不到的不编
   const pool = gitTimes || [];
+  const first = pool[0] || ''; const last = pool[pool.length - 1] || '';
+  const ck = firstKey('ctime'); const ukk = firstKey('utime');
   const normTime = (name, k) => {
     const raw = k ? String(k.value ?? '').trim() : '';
     const loose = raw ? parseTimeLoose(raw) : null;
-    if (loose && loose.minute) return { text: `${loose.date} ${loose.minute}`, note: TIME_RE.test(raw) ? '' : `${name} 改成精确到分（原写法「${raw.slice(0, 30)}」）` };
-    let t = null;
+    if (loose && loose.minute) return TIME_RE.test(raw) ? { text: raw } : { text: `${loose.date} ${loose.minute}`, why: 'precision' };
     if (loose && loose.date) {
-      const onDate = pool.filter(x => x.startsWith(loose.date));
-      if (onDate.length) t = name === 'ctime' ? onDate[0] : onDate[onDate.length - 1];
-      else if (pool.length) t = name === 'ctime' ? pool[0] : pool[pool.length - 1];
-    } else if (pool.length) t = name === 'ctime' ? pool[0] : pool[pool.length - 1];
-    if (!t && fileTimes) t = name === 'ctime' ? fileTimes.birth : fileTimes.mtime;
-    if (!t) return { text: '', note: '' };
-    const from = pool.length ? 'Git 真实提交分钟' : '文件真实创建/修改时间';
-    return { text: t, note: raw ? `${name} 原来只写了日期「${raw.slice(0, 20)}」，按${from}补成「${t}」` : `补 ${name}「${t}」（${from}）` };
-  };
-
-  const ck = firstKey('ctime'); const ukk = firstKey('utime');
-  const ct = normTime('ctime', ck); const ut = normTime('utime', ukk);
-  if (ck && ut.text && ct.text && ct.text > ut.text && ck.value && ukk.value && TIME_RE.test(String(ck.value).trim()) && TIME_RE.test(String(ukk.value).trim())) {
-    [ct.text, ut.text] = [ut.text, ct.text]; changes.push('ctime 与 utime 写反了，对调');
-  }
-  if (prevText != null && ukk && normEol(text) !== normEol(prevText)) {
-    const prevU = parseFrontmatter(prevText).keys.find(k => k.name === 'utime');
-    if (prevU && ut.text && parseTimeLoose(String(prevU.value))?.minute && ut.text === `${parseTimeLoose(String(prevU.value)).date} ${parseTimeLoose(String(prevU.value)).minute}`) {
-      ut.text = nowText; ut.note = `内容改了但 utime 没动，更新到「${nowText}」`;
+      if (name === 'ctime') {
+        const onDate = pool.find(x => x.startsWith(loose.date));
+        if (onDate) return { text: onDate, why: 'date' };
+        if (!first || loose.date > last.slice(0, 10)) return { check: `ctime 只写了日期「${loose.date}」，比本仓库最后一次提交（${last || '查不到'}）还晚，对不上，请本人核对后写成「YYYY-MM-DD HH:mm」`, code: 'bad_ctime' };
+        if (loose.date < first.slice(0, 10)) return { check: `ctime 只写了日期「${loose.date}」，比本仓库第一次提交（${first}）还早——像是旧仓迁来的老文档，那天的真实分钟查不到，机器不乱填，请本人补成「${loose.date} HH:mm」`, code: 'bad_ctime' };
+        return { text: first, why: 'date' };
+      }
+      if (last && loose.date <= last.slice(0, 10)) return { text: last, why: 'date' };
+      return { check: `utime 只写了日期「${loose.date}」，比本仓库最后一次提交（${last || '查不到'}）还晚，对不上，请本人核对后写成「YYYY-MM-DD HH:mm」`, code: 'bad_utime' };
     }
+    const t = first ? (name === 'ctime' ? first : last) : fileTimes ? (name === 'ctime' ? fileTimes.birth : fileTimes.mtime) : '';
+    if (!t) return { check: `补不了 ${name}（查不到提交记录），请本人补`, code: 'missing_' + name };
+    return { text: t, why: raw ? 'unparsed' : 'missing' };
+  };
+  const ct = normTime('ctime', ck); const ut = normTime('utime', ukk);
+  if (ct.check) note(ct.check, [ct.code]); if (ut.check) note(ut.check, [ut.code]);
+  let swapped = false;
+  if (ck && ukk && ct.text && ut.text && TIME_RE.test(String(ck.value ?? '').trim()) && TIME_RE.test(String(ukk.value ?? '').trim()) && ct.text > ut.text) {
+    [ct.text, ut.text] = [ut.text, ct.text]; swapped = true;
+  }
+  if (prevText != null && ukk && ut.text && !ut.check && normEol(text) !== normEol(prevText)) {
+    const prevU = parseFrontmatter(prevText).keys.find(k => k.name === 'utime');
+    const prevLoose = prevU ? parseTimeLoose(String(prevU.value ?? '')) : null;
+    if (prevLoose && prevLoose.minute && ut.text === `${prevLoose.date} ${prevLoose.minute}`) { ut.text = nowText; ut.why = 'stale'; }
   }
   for (const [name, k, v] of [['ctime', ck, ct], ['utime', ukk, ut]]) {
-    if (!v.text) { if (!k) manual.push(`补不了 ${name}（查不到提交记录），请本人补`); continue; }
-    if (v.note) changes.push(v.note);
-    if (!k) add.push(`${name}: ${v.text}`);
-    else if (String(k.value ?? '').trim() !== v.text) actions.set(k, { replace: `${name}: ${v.text}` });
+    if (!v.text || v.check) continue;
+    const cur = k ? String(k.value ?? '').trim() : '';
+    if (v.text === cur) continue;
+    if (!k) add.push(`${name}: ${v.text}`); else actions.set(k, { replace: `${name}: ${v.text}` });
+    if (!swapped) edits.push({ kind: 'time', key: name, before: cur || '(缺)', after: v.text, why: v.why || 'precision' });
+  }
+  if (swapped) edits.push({ kind: 'time', key: 'ctime+utime', before: `ctime ${String(ck.value).trim()} / utime ${String(ukk.value).trim()}`, after: `ctime ${ct.text} / utime ${ut.text}`, why: 'swap' });
+
+  // ③ aliases：缺的取一级标题；已有但没中文名的，从一级标题补一个中文的，原有的保留
+  const al = firstKey('aliases');
+  const declTitle = isDecl && home && home.cn ? `${home.cn}岗位宪法` : '';
+  if (!al || !al.items.length) {
+    const title = declTitle || firstTitle(text, p) || basename(rel).replace(/\.md$/i, '');
+    if (CJK_RE.test(title)) {
+      const line = `aliases: [${yamlItem(title)}]`;
+      if (al) actions.set(al, { replace: line }); else add.push(line);
+      edits.push({ kind: 'alias', key: 'aliases', before: al ? '(空)' : '(缺)', after: title, why: 'missing' });
+    } else note(`缺中文名：一级标题和文件名里都没有中文（现在是「${title}」），请本人在 aliases 里写一个中文标题`, ['missing_aliases', 'empty_aliases', 'alias_not_chinese']);
+  } else if (!al.items.some(x => CJK_RE.test(x))) {
+    const title = declTitle || firstTitle(text, p, { cjkOnly: true });
+    if (title) {
+      const inline = /^\s*\[(.*)\]\s*(?:#.*)?$/.exec(al.raw);
+      const line = inline ? `aliases: [${inline[1].trim().replace(/,\s*$/, '')}, ${yamlItem(title)}]` : `aliases: [${al.items.map(yamlItem).join(', ')}, ${yamlItem(title)}]`;
+      actions.set(al, { replace: line });
+      edits.push({ kind: 'alias', key: 'aliases', before: al.items.join('、'), after: [...al.items, title].join('、'), why: 'add_cjk' });
+    } else note(`aliases「${al.items.join('、')}」里没有中文名，正文一级标题也找不到中文，请本人补一个中文标题`, ['alias_not_chinese']);
   }
 
-  const al = firstKey('aliases');
-  if (!al || !al.items.length) {
-    const title = deriveTitle(text, p, rel);
-    const line = `aliases: [${yamlItem(title)}]`;
-    changes.push(`补 aliases「${title}」（取自一级标题${title === basename(rel).replace(/\.md$/i, '') ? '' : '/文件名'}）`);
-    if (!CJK_RE.test(title)) manual.push(`aliases「${title}」不是中文名，请本人补一个中文标题`);
-    if (al) actions.set(al, { replace: line }); else add.push(line);
-  } else if (!al.items.some(x => CJK_RE.test(x))) manual.push(`aliases「${al.items.join('、')}」里没有中文名，请本人补一个中文标题`);
-
+  // ④ 重复键删多余的；键名不合规的机器猜不出该叫什么，留给人
   const seen = new Set();
   for (const k of keys) {
+    if (k.name === 'usr_rowid') { seen.add(k.name); continue; }
     if (seen.has(k.name)) {
-      if (k.children.length) manual.push(`键「${k.name}」重复且带多行内容，请本人合并成一个`);
-      else { actions.set(k, { drop: true }); changes.push(`删掉重复的键 ${k.name}（保留第一个）`); }
+      if (k.children.length) note(`键「${k.name}」重复且带多行内容，请本人合并成一个`, ['dup_key']);
+      else { actions.set(k, { drop: true }); edits.push({ kind: 'dup', key: k.name, before: `第 ${k.lineNo} 行多出一份 ${k.name}`, after: '(删掉，保留第一个)', why: 'dup' }); }
     }
     seen.add(k.name);
-    if (k.name !== 'usr_rowid' && !KEY_RE.test(k.name)) {
+    if (!KEY_RE.test(k.name)) {
       const why = CJK_RE.test(k.name) ? '中文键名' : /\s/.test(k.name) ? '带空格' : '不是小写下划线';
-      manual.push(`键「${k.name}」是${why}，机器猜不出该叫什么，请本人改成小写下划线`);
+      note(`键「${k.name}」是${why}，机器猜不出该叫什么，请本人改成小写下划线`, ['bad_key']);
     }
   }
 
-  let next = rebuildText(text, p, actions, add);
-  if (!add.length && ![...actions.values()].some(a => a.drop || a.replace != null)) next = text;
-  const left = checkText(next, { abs, rel, isNew: false, home, roster }).violations;
-  if (!manual.length && left.length) manual.push(...left.map(x => x.message));
-  if (next === text) return { text, changes: [], manual: [...new Set(manual)] };
+  const next = rebuildText(text, p, actions, add);
+  if (next === text) return unchanged();
   const before_header = p.has && p.closed ? text.slice(0, p.bodyStart) : '';
   const after_header = next.slice(0, next.length - (text.length - before_header.length));
-  return { text: next, changes: [...new Set(changes)], manual: [...new Set(manual)], before_header, after_header };
+  for (const x of checkText(next, { abs, rel, isNew: false, home, roster }).violations) if (!covered.has(x.code)) manual.push(x.message);
+  return { text: next, edits, manual: uniq(manual), held, before_header, after_header };
 }
 
-export function fixAll({ cwd = process.cwd(), staged = false, targets = [], rosterPath, apply = false, reportPath } = {}) {
+function tallyEdits(entries) {
+  const m = new Map();
+  for (const e of entries) for (const x of e.edits) { const k = editLabel(x); m.set(k, (m.get(k) || 0) + 1); }
+  return Object.fromEntries([...m.entries()].sort((a, b) => b[1] - a[1]));
+}
+
+const seatOf = (path) => { const m = /^(agents\/[^/]+\/[^/]+)\//.exec(path) || /^(agents\/[^/]+)\//.exec(path); return m ? m[1].split('/').pop() : path.includes('/') ? `公共区/${path.split('/')[0]}` : '公共区'; };
+const codeText = (s) => '`' + String(s) + '`';
+
+export function fixAll({ cwd = process.cwd(), staged = false, targets = [], rosterPath, apply = false, reportPath, summaryPath, withCross = false, repoRoot: rootHint = null, tmpCheck = false } = {}) {
   const roster = loadRoster(rosterPath);
   if (roster.error) throw new Error(`成员名单读不到（${roster.path}）：${roster.error}`);
-  const { repoRoot, files, skipped } = collect({ cwd, staged, targets });
-  const homeOf = createHomeResolver();
-  const dirty = staged ? new Set() : repoRoot ? dirtySet(repoRoot) : new Set();
-  const ignored = repoRoot ? ignoredOf(repoRoot, files.map(f => toPosix(relative(repoRoot, f.abs)))) : new Set();
-  const timesOf = staged || !repoRoot ? null : historyTimes(repoRoot);
-  const entries = []; const skippedFix = [];
+  const { repoRoot, files, skipped: exempt, dirTargets } = collect({ cwd, staged, targets, repoRoot: rootHint });
+  const homeOf = createHomeResolver(roster);
+  const dirtyByRepo = new Map(); const timesByRepo = new Map();
+  const getDirty = (repo) => { if (!dirtyByRepo.has(repo)) dirtyByRepo.set(repo, dirtySet(repo)); return dirtyByRepo.get(repo); };
+  const getTimes = (repo) => { if (!timesByRepo.has(repo)) timesByRepo.set(repo, historyTimes(repo)); return timesByRepo.get(repo); };
+  const blobs = staged ? readBlobs(repoRoot, files.map(f => ':' + f.rel)) : null;
+  const prevFiles = staged ? files.filter(isModified) : [];
+  const heads = prevFiles.length ? readBlobs(repoRoot, prevFiles.map(f => 'HEAD:' + f.prevRel)) : null;
+  const entries = []; const skippedFix = []; const held = []; const homes = new Map();
   for (const f of files) {
-    const relPosix = toPosix(relative(repoRoot || cwd, f.abs));
-    if (!staged && repoRoot && dirty.has(relPosix)) {
-      skippedFix.push({ path: f.rel, reason: ignored.has(relPosix) ? '被 gitignore 忽略，不进仓库' : f.status === 'A' ? '还没进版本库的新文件（等本人提交时顺手补）' : '有没提交的改动（本人正在改，不抢着动）' });
+    const repo = f.repo || repoRoot;
+    const relPosix = toPosix(relative(repo || cwd, f.abs));
+    let text = staged ? blobs.get(':' + f.rel) : null;
+    if (text == null) { try { text = readFileSync(f.abs, 'utf8'); } catch (e) { skippedFix.push({ path: f.rel, reason: '读不了文件：' + e.message }); continue; } }
+    if (!staged && repo && getDirty(repo).has(relPosix)) {
+      skippedFix.push({ path: f.rel, reason: f.status === 'A' ? '还没进版本库的新文件（等本人提交时，安检门会让他顺手补）' : '有没提交的改动（本人正在改，不抢着动）' });
       continue;
     }
-    const text = readFileSync(f.abs, 'utf8');
-    const home = homeOf(f.abs, repoRoot);
-    const prevText = staged && (f.status === 'M' || f.status === 'R' || f.status === 'C') ? headText(repoRoot, f.prevRel) : null;
-    const r = planFix({ text, rel: f.rel, abs: f.abs, home, roster, gitTimes: timesOf ? timesOf(f.rel) : [], fileTimes: staged || !repoRoot ? fsTimes(f.abs) : null, prevText });
-    entries.push({ path: f.rel, abs: f.abs, before_header: r.before_header || '', after_header: r.after_header || '', changed: r.text !== text, changes: r.changes, manual: r.manual, text: r.text });
+    const home = homeOf(f.abs, repo);
+    if (home) homes.set(home.dir, home);
+    const prevText = heads && isModified(f) ? heads.get('HEAD:' + f.prevRel) : null;
+    const timesOf = staged || !repo ? null : getTimes(repo);
+    const r = planFix({ text, rel: f.rel, abs: f.abs, home, roster, gitTimes: timesOf ? timesOf(f.rel) : [], fileTimes: staged || !repo ? fsTimes(f.abs) : null, prevText, allowOwnerRewrite: staged || withCross });
+    if (r.held.length) { held.push({ path: f.rel, abs: f.abs, ...r.held[0] }); continue; }
+    entries.push({ path: f.rel, abs: f.abs, before_header: r.before_header || '', after_header: r.after_header || '', changed: r.text !== text, edits: r.edits, manual: r.manual, text: r.text });
   }
   const changed = entries.filter(e => e.changed);
   if (apply) {
@@ -605,23 +760,116 @@ export function fixAll({ cwd = process.cwd(), staged = false, targets = [], rost
       if (r.status !== 0) throw new Error('文件改好了但重新暂存失败，请手动 git add：' + r.stderr.toString().trim());
     }
   }
+  const byKind = (k) => held.filter(h => h.kind === k).length;
   const manifest = {
     created_at: nowBj(), applied: apply, repo_root: repoRoot, staged,
-    summary: { targets: entries.length, changed: changed.length, need_manual: entries.filter(e => e.manual.length).length, skipped: skippedFix.length, exempt_dirs: skipped.length },
-    by_change: tally(changed.flatMap(e => e.changes.map(c => c.replace(/「.*$/, '').replace(/（.*$/, '')))),
+    summary: {
+      targets: entries.length, changed: changed.length, need_manual: entries.filter(e => e.manual.length).length,
+      held_cross: byKind('cross'), held_home_tbd: byKind('home_tbd'), held_total: held.length,
+      skipped: skippedFix.length, exempt: exempt.length,
+      exempt_changed: changed.filter(e => repoRoot && exemptReason(e.abs, repoRoot)).length,
+    },
+    by_change: tallyEdits(changed),
     entries: changed.map(({ text, ...e }) => e),
     manual: entries.filter(e => e.manual.length).map(e => ({ path: e.path, notes: e.manual })),
-    skipped: skippedFix,
-    exempt: skipped,
+    held, skipped: skippedFix, exempt,
   };
+  if (!staged && dirTargets.length && homes.size) manifest.outposts = outpostRows(homes, repoRoot, FILE_LIMIT, tmpCheck);
   if (reportPath) { mkdirSync(dirname(resolve(reportPath)), { recursive: true }); writeFileSync(resolve(reportPath), JSON.stringify(manifest, null, 1) + '\n'); }
+  if (summaryPath) { mkdirSync(dirname(resolve(summaryPath)), { recursive: true }); writeFileSync(resolve(summaryPath), summaryMarkdown(manifest, roster)); }
   return manifest;
 }
 
-function tally(arr) {
-  const m = new Map();
-  for (const x of arr) { const k = x.replace(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}/g, '<时间>').slice(0, 24); m.set(k, (m.get(k) || 0) + 1); }
-  return Object.fromEntries([...m.entries()].sort((a, b) => b[1] - a[1]));
+// 复核单（给人看的 Markdown）：高危错填逐条列改前改后；跨人、据点身份没定、要本人处理的分开列
+function summaryMarkdown(m, roster) {
+  const s = m.summary; const changed = m.entries; const now = nowBj();
+  let me = process.env.FSJ_ROWID && UUID_RE.test(process.env.FSJ_ROWID) ? process.env.FSJ_ROWID : '';
+  if (!me) {
+    const root = m.repo_root || repoRootOf(process.cwd());
+    const home = root ? createHomeResolver(roster)(join(process.cwd(), 'x.md'), root) : null;
+    if (home && UUID_RE.test(home.rowid)) me = home.rowid;
+  }
+  const L = [];
+  if (me) L.push('---', `user_rowid: ${me}`, `ctime: ${now}`, `utime: ${now}`, 'aliases: [文档头存量修复复核单]', '---', '');
+  L.push('# 文档头存量修复复核单', '');
+  L.push(`> 仓库：${m.repo_root || '（不在 git 仓库里）'}｜生成时间：${m.created_at}｜${m.applied ? '**这是实跑后的清单**' : '**这是预演，没改任何文件**'}`, '');
+  L.push('## 一、总览', '');
+  L.push(`- 纳入修复范围 ${s.targets} 份：机器会改 ${s.changed} 份；改完仍有 ${s.need_manual} 份要本人处理（第六、七节）`);
+  L.push(`- 不让机器拍板、整份没动：跨人/历史转交 ${s.held_cross} 份（第四节）、据点身份号没定 ${s.held_home_tbd} 份（第五节）`);
+  L.push(`- 没碰：有未提交改动或还没入库 ${s.skipped} 份（第八节）`);
+  L.push(`- 豁免区 ${s.exempt} 份（外部独立仓库、archive、tmp、.gitignore 排除的）不在范围内，**豁免区计划改动数 = ${s.exempt_changed}**`);
+  L.push(`- 可撤销：实跑后执行 fsj check md --restore <清单.json>，按清单一字不差撤回`, '');
+
+  const pick = (kind, why) => changed.flatMap(e => e.edits.filter(x => x.kind === kind && (!why || x.why === why)).map(x => ({ path: e.path, ...x })));
+  const listSection = (title, rows, fmt) => {
+    L.push(`### ${title}（${rows.length} 条）`, '');
+    if (!rows.length) { L.push('（无）', ''); return; }
+    for (const x of rows) L.push(`- ${x.path}：${fmt(x)}`);
+    L.push('');
+  };
+  L.push('## 二、高危错填：改前 → 改后（机器自动改，逐条可核）', '');
+  listSection('2.1 错表：ERP 成员档案表编号 → HAP 用户表 UUID', pick('identity', 'erp'), x => `${codeText(x.before)} → ${codeText(x.after)}`);
+  listSection('2.2 身份号不是 UUID（拼音/工牌占位）→ 据点主人的 UUID', pick('identity', 'placeholder'), x => `${codeText(x.before)} → ${codeText(x.after)}`);
+  listSection('2.3 旧键 usr_rowid → user_rowid', changed.flatMap(e => e.edits.filter(x => x.kind === 'old_key').map(x => ({ path: e.path, ...x }))), x => `${codeText(x.before)} → ${codeText(x.after)}`);
+  listSection('2.4 时间带秒/带 T/带时区 → 精确到分', pick('time', 'precision'), x => `${x.key}：${codeText(x.before)} → ${codeText(x.after)}`);
+  listSection('2.5 重复键删多余的', changed.flatMap(e => e.edits.filter(x => x.kind === 'dup').map(x => ({ path: e.path, ...x }))), x => `${codeText(x.before)} → ${x.after}`);
+
+  const agg = new Map();
+  for (const e of changed) {
+    const seat = seatOf(e.path);
+    const row = agg.get(seat) || { n: 0, c: {} };
+    row.n++;
+    for (const x of e.edits) {
+      if (x.kind === 'identity' && x.why !== 'missing') continue;
+      if (x.kind === 'old_key' || x.kind === 'dup' || (x.kind === 'time' && x.why === 'precision')) continue;
+      const k = editLabel(x); row.c[k] = (row.c[k] || 0) + 1;
+    }
+    agg.set(seat, row);
+  }
+  const cols = uniq([...agg.values()].flatMap(r => Object.keys(r.c)));
+  L.push('## 三、补缺与补分钟（量大、低风险，按据点聚合；逐条改前改后在清单.json 的 entries[].edits）', '');
+  if (cols.length) {
+    L.push('| 据点 | 改动文件数 | ' + cols.join(' | ') + '|', '|---|---|' + cols.map(() => '---').join('|') + '|');
+    for (const [seat, row] of [...agg.entries()].sort((a, b) => b[1].n - a[1].n)) L.push(`| ${seat} | ${row.n} | ${cols.map(c => row.c[c] || '').join(' | ')} |`);
+  } else L.push('（无）');
+  L.push('');
+
+  const heldSection = (title, kind) => {
+    const rows = m.held.filter(h => h.kind === kind);
+    L.push(`## ${title}（${rows.length} 份）`, '');
+    if (!rows.length) { L.push('（无）', ''); return; }
+    for (const x of rows) L.push(`- ${x.path}：${x.note}${x.after ? `（如核实应归据点主人，改成 ${codeText(x.after)}；执行时加 --with-cross 即可一次改掉）` : ''}`);
+    L.push('');
+  };
+  heldSection('四、跨人/历史转交：单列待核，没改', 'cross');
+  heldSection('五、据点身份号没定：没改', 'home_tbd');
+
+  const timeNotes = []; const otherNotes = [];
+  for (const x of m.manual) { (x.notes.every(n => /(ctime|utime)/.test(n)) ? timeNotes : otherNotes).push(x); }
+  const noteSection = (title, rows) => {
+    L.push(`## ${title}（${rows.length} 份）`, '');
+    if (!rows.length) { L.push('（无）', ''); return; }
+    for (const x of rows) L.push(`- ${x.path}：${x.notes.join('；')}`);
+    L.push('');
+  };
+  noteSection('六、时间要本人核对（机器查不到真实分钟，没有乱填）', timeNotes);
+  noteSection('七、改完仍需本人处理（中文键名、没有中文名、定不了作者等）', otherNotes);
+
+  L.push(`## 八、没碰的文件（${m.skipped.length} 份）`, '');
+  const byReason = new Map();
+  for (const x of m.skipped) { const k = x.reason.replace(/（.*$/, ''); const arr = byReason.get(k) || []; arr.push(x.path); byReason.set(k, arr); }
+  if (!m.skipped.length) L.push('（无）');
+  for (const [k, arr] of byReason) { L.push(`- **${k}** ×${arr.length}`); for (const p of arr) L.push(`  - ${p}`); }
+  L.push('');
+
+  if (m.outposts && m.outposts.length) {
+    const over = m.outposts.filter(o => o.over_limit); const tmp = m.outposts.filter(o => o.tmp_files > 0);
+    L.push('## 九、据点体检（顺带扫出，不属于本次修复范围）', '');
+    L.push(`- 超 ${FILE_LIMIT} 个文件的据点 ×${over.length}：` + (over.length ? over.map(o => `${o.name} ${o.files} 个`).join('、') : '无'));
+    if (m.outposts.some(o => o.tmp_files != null)) L.push(`- workspace/tmp/ 有残留的据点 ×${tmp.length}：` + (tmp.length ? tmp.map(o => `${o.name} ${o.tmp_files} 个`).join('、') : '无'));
+    L.push('');
+  }
+  return L.join('\n') + '\n';
 }
 
 export function restore(manifestPath) {
@@ -674,43 +922,73 @@ export function installHook(repoDir, { uninstall = false } = {}) {
 }
 
 // ---------- 输出与入口 ----------
+function printOutposts(rows) {
+  if (!rows || !rows.length) return;
+  const over = rows.filter(o => o.over_limit);
+  if (over.length) console.log(`⚠ 超 ${FILE_LIMIT} 个文件的据点 ×${over.length}（先归档整理、更新 doc-map.md，再往里新建文档）：` + over.map(o => `${o.name} ${o.files} 个`).join('、'));
+  const tmp = rows.filter(o => o.tmp_files > 0);
+  if (tmp.length) {
+    console.log(`⚠ workspace/tmp/ 有残留的据点 ×${tmp.length}（任务做完当场清空）：`);
+    for (const o of tmp) console.log(`    ${o.name}：${o.tmp_files} 个文件${o.tmp_examples.length ? '，如 ' + o.tmp_examples.join('、') : ''}`);
+  }
+}
+
 function printCheck(res, { hook = false, json = false } = {}) {
   if (json) { console.log(JSON.stringify(res, null, 1)); return; }
   const bad = res.files.filter(f => !f.ok);
   const where = res.staged ? '本次暂存' : '指定范围';
-  console.log(`【check md】查了${where}内 ${res.files.length} 份 .md：${res.files.length - bad.length} 份合规，${bad.length} 份不合规` + (res.skipped.length ? `，另有 ${res.skipped.length} 份在豁免范围（外部独立仓库 / archive / tmp 等）没查` : ''));
+  console.log(`【check md】查了${where}内 ${res.files.length} 份 .md：${res.files.length - bad.length} 份合规，${bad.length} 份不合规` + (res.skipped.length ? `，另有 ${res.skipped.length} 份在豁免范围（外部独立仓库 / archive / tmp / .gitignore 排除等）没查` : ''));
+  if (bad.length && hook) console.log('✘ 提交被拦下：下面这些文档头不合规，改好再提交');
   for (const f of bad) { console.log(`✘ ${f.path}`); for (const v of f.violations) console.log(`    第 ${v.line} 行  ${v.message}`); }
   if (!hook) for (const f of res.files) for (const h of f.hints) console.log(`△ ${f.path}  ${h.message}`);
+  if (!hook) printOutposts(res.outposts);
   if (bad.length) console.log(hook ? '一键修并重新暂存：fsj check md --fix --staged' : '修法：fsj check md --fix <路径>（先加 --dry-run 看会改什么）');
 }
 
-function printFix(m, { json = false, apply = false } = {}) {
+function printFix(m, { json = false } = {}) {
   if (json) { console.log(JSON.stringify(m, null, 1)); return; }
-  console.log(`【check md --fix】${apply ? '已修' : '预演（没改任何文件）'}｜目标 ${m.summary.targets} 份：会改 ${m.summary.changed} 份，改完仍需本人处理 ${m.summary.need_manual} 份，跳过 ${m.summary.skipped} 份`);
+  const s = m.summary;
+  console.log(`【check md --fix】${m.applied ? '已修' : '预演（没改任何文件）'}｜目标 ${s.targets} 份：${m.applied ? '改了' : '会改'} ${s.changed} 份，改完仍需本人处理 ${s.need_manual} 份；不让机器拍板没动 ${s.held_total} 份（跨人/历史转交 ${s.held_cross}、据点身份号没定 ${s.held_home_tbd}）；跳过 ${s.skipped} 份`);
   for (const [k, n] of Object.entries(m.by_change)) console.log(`  · ${k} ×${n}`);
-  for (const x of m.manual) console.log(`  ? ${x.path}：${x.notes.join('；')}`);
+  const show = (title, rows, max = 12) => {
+    if (!rows.length) return;
+    console.log(`  ${title} ×${rows.length}：`);
+    for (const x of rows.slice(0, max)) console.log(`    - ${x.path}：${(x.notes || [x.note]).join('；')}`);
+    if (rows.length > max) console.log(`    … 其余 ${rows.length - max} 条见复核单 / 清单`);
+  };
+  show('跨人/历史转交，待核没动', m.held.filter(h => h.kind === 'cross'));
+  show('据点身份号没定，没动', m.held.filter(h => h.kind === 'home_tbd'));
+  show('需本人处理', m.manual);
   const byReason = new Map();
-  for (const s of m.skipped) { const k = s.reason.replace(/（.*$/, ''); byReason.set(k, (byReason.get(k) || 0) + 1); }
+  for (const x of m.skipped) { const k = x.reason.replace(/（.*$/, ''); byReason.set(k, (byReason.get(k) || 0) + 1); }
   for (const [k, n] of byReason) console.log(`  - 跳过 ×${n}：${k}`);
-  if (!apply) console.log('确认没问题后去掉 --dry-run 实跑；想看每份具体怎么改，加 --report <清单.json>');
+  console.log(`  - 豁免区 ${s.exempt} 份不在范围内，计划改动数 ${s.exempt_changed}`);
+  printOutposts(m.outposts);
+  if (!m.applied) console.log('确认没问题后去掉 --dry-run 实跑；每份具体怎么改见 --summary 复核单.md / --report 清单.json');
 }
 
 const USAGE = `fsj check md — 文档头安检门
-  fsj check md [--json]                 查当前目录下所有 .md
+  fsj check md [--json]                 查当前目录下所有 .md（顺带报超 100 文件的据点）
   fsj check md <路径>... [--json]       查指定文件或目录
   fsj check md --staged [--json]        只查本次暂存的新增/改动 .md（提交前钩子用的就是它）
-  fsj check md --fix [--dry-run] [--report 清单.json] [--staged | <路径>...]
+  fsj check md --tmp-check [路径]       同上，另外报各据点 workspace/tmp/ 残留
+  fsj check md --fix [--dry-run] [--summary 复核单.md] [--report 清单.json] [--with-cross] [--staged | <路径>...]
                                          修文档头；不加 --staged 时只动「已提交且没有未提交改动」的文件
+                                         跨人/历史转交的默认只列不改，核对无误后加 --with-cross 一起改
   fsj check md --restore <清单.json>    按清单撤销一次修复
   fsj check md --install-hook | --uninstall-hook [仓库路径]
 规矩：.md 开头必须有 user_rowid / ctime / utime / aliases 四项，键名小写下划线，时间写成「2026-12-13 19:49」；
-      外部独立仓库、archive/、tmp/ 不查；据点超过 100 个文件时不能再往里新建文档。`;
+      外部独立仓库、archive/、tmp/、.gitignore 排除的不查；据点超过 100 个文件时不能再往里新建文档。`;
 
 export async function run(argv, { json = false } = {}) {
   const has = (n) => argv.includes(n);
   if (has('--help') || has('-h')) { console.log(USAGE); return 0; }
   const valueOf = (n) => { const i = argv.indexOf(n); return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : undefined; };
-  const paths = argv.filter((a, i) => !a.startsWith('--') && !['--report', '--restore'].includes(argv[i - 1]));
+  const VALUE_OPTS = ['--report', '--restore', '--summary'];
+  const paths = argv.filter((a, i) => !a.startsWith('--') && !VALUE_OPTS.includes(argv[i - 1]));
+  // 钩子里 Git 就在仓库根目录跑，省掉一次「找仓库根」的进程
+  const hook = has('--hook');
+  const rootHint = hook && existsSync(join(process.cwd(), '.git')) ? process.cwd() : null;
   try {
     if (has('--install-hook') || has('--uninstall-hook')) {
       const r = installHook(paths[0] || process.cwd(), { uninstall: has('--uninstall-hook') });
@@ -725,19 +1003,19 @@ export async function run(argv, { json = false } = {}) {
       return 0;
     }
     if (has('--fix')) {
-      const rp = valueOf('--report');
-      const m = fixAll({ targets: paths, staged: has('--staged'), apply: !has('--dry-run'), reportPath: rp });
-      printFix(m, { json, apply: m.applied });
-      if (rp && !json) console.log(`  修复清单已存：${resolve(rp)}`);
+      const rp = valueOf('--report'); const sp = valueOf('--summary');
+      const m = fixAll({ targets: paths, staged: has('--staged'), apply: !has('--dry-run'), reportPath: rp, summaryPath: sp, withCross: has('--with-cross'), tmpCheck: has('--tmp-check'), repoRoot: rootHint });
+      printFix(m, { json });
+      if (!json) { if (rp) console.log(`  修复清单已存：${resolve(rp)}`); if (sp) console.log(`  复核单已存：${resolve(sp)}`); }
       return 0;
     }
-    if (argv.some(a => ['--dry-run', '--report'].includes(a))) throw new Error('--dry-run / --report 要和 --fix 一起用');
-    const res = checkAll({ targets: paths, staged: has('--staged') });
-    printCheck(res, { hook: has('--hook'), json });
+    if (argv.some(a => ['--dry-run', '--report', '--summary', '--with-cross'].includes(a))) throw new Error('--dry-run / --report / --summary / --with-cross 要和 --fix 一起用');
+    const res = checkAll({ targets: paths, staged: has('--staged'), tmpCheck: has('--tmp-check'), repoRoot: rootHint });
+    printCheck(res, { hook, json });
     return res.failed ? 1 : 0;
   } catch (e) {
     console.error('✘ ' + e.message);
-    if (!argv.length || has('--help')) console.error(USAGE);
+    if (!argv.length) console.error(USAGE);
     return 2;
   }
 }
