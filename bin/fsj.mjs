@@ -89,8 +89,20 @@ try {
       const code = await m.run(subRest, { json });
       if (!subRest.includes('--hook')) stamp(performance.now() - t0);
       process.exit(code);
+    } else if (sub === 'skills') {
+      const s = await import('../src/doc/skills-check.mjs');
+      const code = await s.run(subRest, { json });
+      stamp(performance.now() - t0);
+      process.exit(code);
+    } else if (sub === 'all') {
+      const m = await import('../src/doc/md-check.mjs');
+      const s = await import('../src/doc/skills-check.mjs');
+      const c1 = await m.run(subRest, { json });
+      const c2 = await s.run([], { json });
+      stamp(performance.now() - t0);
+      process.exit(c1 !== 0 ? c1 : c2);
     } else {
-      console.error('用法：fsj check md [--staged | <路径>...] [--fix [--dry-run] [--report <清单.json>]] [--restore <清单.json>] [--install-hook | --uninstall-hook]');
+      console.error('用法：fsj check md [...] | fsj check skills [--allowlist <json>] | fsj check all [...]');
       process.exit(2);
     }
   } else if (cmd === 'svc') {
