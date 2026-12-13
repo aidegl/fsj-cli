@@ -113,10 +113,10 @@
     "default": "M",
     "order": ["S", "M", "L", "XL"],
     "presets": {
-      "S":  { "label": "紧凑 S", "short": "字S",  "scale": 1.05, "panelW": 424, "capW": 198, "capH": 36, "cardH": 60, "kpiH": 70, "drawerH": 240, "btnH": 26, "tabH": 24, "avatarSm": 20, "avatarLg": 42, "schemaC0": 184, "schemaC1": 78, "footH": 40 },
-      "M":  { "label": "标准 M", "short": "字M",  "scale": 1.22, "panelW": 460, "capW": 214, "capH": 40, "cardH": 68, "kpiH": 78, "drawerH": 272, "btnH": 28, "tabH": 26, "avatarSm": 22, "avatarLg": 48, "schemaC0": 206, "schemaC1": 84, "footH": 42 },
-      "L":  { "label": "大号 L", "short": "字L",  "scale": 1.38, "panelW": 500, "capW": 236, "capH": 44, "cardH": 76, "kpiH": 86, "drawerH": 304, "btnH": 31, "tabH": 29, "avatarSm": 24, "avatarLg": 54, "schemaC0": 228, "schemaC1": 92, "footH": 46 },
-      "XL": { "label": "特大 XL", "short": "字XL", "scale": 1.54, "panelW": 540, "capW": 258, "capH": 48, "cardH": 84, "kpiH": 94, "drawerH": 336, "btnH": 34, "tabH": 32, "avatarSm": 26, "avatarLg": 60, "schemaC0": 250, "schemaC1": 100, "footH": 50 }
+      "S":  { "label": "紧凑 S", "short": "字S",  "scale": 1.05, "panelW": 424, "capW": 198, "capH": 36, "cardH": 60, "kpiH": 70, "drawerH": 240, "btnH": 26, "tabH": 24, "avatarSm": 20, "avatarLg": 62, "schemaC0": 184, "schemaC1": 78, "footH": 40 },
+      "M":  { "label": "标准 M", "short": "字M",  "scale": 1.22, "panelW": 460, "capW": 214, "capH": 40, "cardH": 68, "kpiH": 78, "drawerH": 272, "btnH": 28, "tabH": 26, "avatarSm": 22, "avatarLg": 68, "schemaC0": 206, "schemaC1": 84, "footH": 42 },
+      "L":  { "label": "大号 L", "short": "字L",  "scale": 1.38, "panelW": 500, "capW": 236, "capH": 44, "cardH": 76, "kpiH": 86, "drawerH": 304, "btnH": 31, "tabH": 29, "avatarSm": 24, "avatarLg": 76, "schemaC0": 228, "schemaC1": 92, "footH": 46 },
+      "XL": { "label": "特大 XL", "short": "字XL", "scale": 1.54, "panelW": 540, "capW": 258, "capH": 48, "cardH": 84, "kpiH": 94, "drawerH": 336, "btnH": 34, "tabH": 32, "avatarSm": 26, "avatarLg": 84, "schemaC0": 250, "schemaC1": 100, "footH": 50 }
     },
     "targetPx": {
       "name":      { "S": 14,   "M": 16,   "L": 18,   "XL": 20 },

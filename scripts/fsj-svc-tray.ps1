@@ -246,10 +246,10 @@ $theme = @{
 # 四档字号配置（v3.1 061 正身：默认 M 档，优先从 svc-ui-theme.json 热读）
 $script:fontOrder = @("S", "M", "L", "XL")
 $script:fontPresets = @{
-  "S"  = @{ key = "S";  label = "紧凑 S";  short = "字S";  scale = 1.05; panelW = 424; capW = 198; capH = 36; cardH = 60; kpiH = 70; drawerH = 240; btnH = 26; tabH = 24; avatarSm = 20; avatarLg = 42; schemaC0 = 184; schemaC1 = 78; footH = 40 }
-  "M"  = @{ key = "M";  label = "标准 M";  short = "字M";  scale = 1.22; panelW = 460; capW = 214; capH = 40; cardH = 68; kpiH = 78; drawerH = 272; btnH = 28; tabH = 26; avatarSm = 22; avatarLg = 48; schemaC0 = 206; schemaC1 = 84; footH = 42 }
-  "L"  = @{ key = "L";  label = "大号 L";  short = "字L";  scale = 1.38; panelW = 500; capW = 236; capH = 44; cardH = 76; kpiH = 86; drawerH = 304; btnH = 31; tabH = 29; avatarSm = 24; avatarLg = 54; schemaC0 = 228; schemaC1 = 92; footH = 46 }
-  "XL" = @{ key = "XL"; label = "特大 XL"; short = "字XL"; scale = 1.54; panelW = 540; capW = 258; capH = 48; cardH = 84; kpiH = 94; drawerH = 336; btnH = 34; tabH = 32; avatarSm = 26; avatarLg = 60; schemaC0 = 250; schemaC1 = 100; footH = 50 }
+  "S"  = @{ key = "S";  label = "紧凑 S";  short = "字S";  scale = 1.05; panelW = 424; capW = 198; capH = 36; cardH = 60; kpiH = 70; drawerH = 240; btnH = 26; tabH = 24; avatarSm = 20; avatarLg = 62; schemaC0 = 184; schemaC1 = 78; footH = 40 }
+  "M"  = @{ key = "M";  label = "标准 M";  short = "字M";  scale = 1.22; panelW = 460; capW = 214; capH = 40; cardH = 68; kpiH = 78; drawerH = 272; btnH = 28; tabH = 26; avatarSm = 22; avatarLg = 68; schemaC0 = 206; schemaC1 = 84; footH = 42 }
+  "L"  = @{ key = "L";  label = "大号 L";  short = "字L";  scale = 1.38; panelW = 500; capW = 236; capH = 44; cardH = 76; kpiH = 86; drawerH = 304; btnH = 31; tabH = 29; avatarSm = 24; avatarLg = 76; schemaC0 = 228; schemaC1 = 92; footH = 46 }
+  "XL" = @{ key = "XL"; label = "特大 XL"; short = "字XL"; scale = 1.54; panelW = 540; capW = 258; capH = 48; cardH = 84; kpiH = 94; drawerH = 336; btnH = 34; tabH = 32; avatarSm = 26; avatarLg = 84; schemaC0 = 250; schemaC1 = 100; footH = 50 }
 }
 $script:targetPx = @{
   "name"      = @{ S = 14.0; M = 16.0; L = 18.0; XL = 20.0 }
@@ -839,7 +839,7 @@ $xaml = @"
                     </Border>
                   </StackPanel>
                   <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <Grid x:Name="EvoProfileAvatarHost" Width="52" Height="52" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                    <Grid x:Name="EvoProfileAvatarHost" Width="72" Height="72" Margin="0,0,12,0" VerticalAlignment="Center"/>
                     <StackPanel VerticalAlignment="Center">
                       <TextBlock x:Name="EvoProfileName" Text="--" Foreground="$($theme.colors.textPrimary)" FontFamily="$($theme.metrics.fontFamily)" FontSize="16" FontWeight="SemiBold"/>
                       <TextBlock x:Name="EvoProfileRole" Text="--" Foreground="$($theme.colors.accentGold)" FontFamily="$($theme.metrics.fontFamily)" FontSize="12.5" Margin="0,2,0,0"/>
@@ -1478,6 +1478,32 @@ function Render-EvoAgents {
   }
 }
 
+# 库里存的 ISO 时间串（如 2026-12-13T11:26:46.332+08:00）转北京墙钟「MM-dd HH:mm:ss」；不是今年则带年份
+function Format-StoredTime([string]$iso) {
+  if (-not $iso) { return "" }
+  $s = $iso.Trim()
+  if ($s -notmatch '^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?$') { return $s }
+  $t = @{ y = $Matches[1]; mo = $Matches[2]; d = $Matches[3]; h = $Matches[4]; mi = $Matches[5]; se = $Matches[6] }
+  if ($Matches[7] -and $Matches[7] -ne "+08:00") {
+    $dto = [datetimeoffset]::MinValue
+    if (-not [datetimeoffset]::TryParse($s, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$dto)) { return $s }
+    $bj = $dto.ToOffset([TimeSpan]::FromHours(8))
+    $t = @{ y = $bj.ToString("yyyy"); mo = $bj.ToString("MM"); d = $bj.ToString("dd"); h = $bj.ToString("HH"); mi = $bj.ToString("mm"); se = $bj.ToString("ss") }
+  }
+  if (-not $t.se) { $t.se = "00" }
+  $yearPrefix = if ($t.y -eq (Get-Date).ToString("yyyy")) { "" } else { "$($t.y)-" }
+  return ("{0}{1}-{2} {3}:{4}:{5}" -f $yearPrefix, $t.mo, $t.d, $t.h, $t.mi, $t.se)
+}
+
+# 因果链条目的时间行：创建时间必显；判定时间与创建时间不同时再补「判定」
+function Get-CausalTimeLine($c) {
+  $created = Format-StoredTime ([string]$c.created_at)
+  if (-not $created) { return "" }
+  $updated = Format-StoredTime ([string]$c.updated_at)
+  if ($updated -and $updated -ne $created) { return "创建 $created · 判定 $updated" }
+  return "创建 $created"
+}
+
 function Render-EvoOverview($ov) {
   $p = Get-CurPreset
   if (-not $ov -or -not $ov.ok) {
@@ -1718,6 +1744,8 @@ function Render-EvoOverview($ov) {
       $badge.Child = $bt
       [void]$dp.Children.Add($badge)
 
+      $col = New-Object System.Windows.Controls.StackPanel
+
       $body = New-Object System.Windows.Controls.TextBlock
       Set-Aid $bt   "FsjHud.Evo.CausalBadge.$cIdx"
       Set-Aid $body "FsjHud.Evo.CausalText.$cIdx"
@@ -1727,7 +1755,23 @@ function Render-EvoOverview($ov) {
       $body.FontSize = Tp "secondary" 11.5
       $body.TextWrapping = "Wrap"
       $body.LineHeight = [Math]::Round((Tp "secondary" 11.5) * 1.5, 1)
-      [void]$dp.Children.Add($body)
+      [void]$col.Children.Add($body)
+
+      # 创建时间行：每条记录都要露出库里真实的创建时间（绝对时刻，不用「几分钟前」）
+      $timeLine = Get-CausalTimeLine $c
+      if ($timeLine -ne "") {
+        $timeTxt = New-Object System.Windows.Controls.TextBlock
+        Set-Aid $timeTxt "FsjHud.Evo.CausalTime.$cIdx"
+        $timeTxt.Text = $timeLine
+        $timeTxt.ToolTip = "创建时间 " + (([string]$c.created_at).Trim() -replace "T", " " -replace "\+08:00$", "") + "（东八区）"
+        $timeTxt.Foreground = Brush $theme.colors.textSecondary
+        $timeTxt.FontFamily = $theme.metrics.monoFamily
+        $timeTxt.FontSize = [Math]::Round((Tp "secondary" 11.5) - 0.5, 1)
+        $timeTxt.Margin = New-Object System.Windows.Thickness(0, 2, 0, 0)
+        [void]$col.Children.Add($timeTxt)
+      }
+
+      [void]$dp.Children.Add($col)
 
       $card.Child = $dp
       [void]$EvoCausalList.Children.Add($card)

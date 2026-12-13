@@ -60,6 +60,7 @@
 | Schema 置信度 | `FsjHud.Evo.SchemaConf.<table>.<col>` | TextBlock | `FsjHud.Evo.SchemaConf.mj_jobs.exp_lighting_mood` |
 | 因果链标签 | `FsjHud.Evo.CausalBadge.<1-based-index>` | TextBlock | `FsjHud.Evo.CausalBadge.1`（证伪 / 验证 / 假设） |
 | 因果链正文 | `FsjHud.Evo.CausalText.<1-based-index>` | TextBlock | `FsjHud.Evo.CausalText.1` |
+| 因果链创建时间 | `FsjHud.Evo.CausalTime.<1-based-index>` | TextBlock | `FsjHud.Evo.CausalTime.1`（`创建 12-13 11:26:46`，东八区、跨年带年份；判定时间与创建时间不同时追加 ` · 判定 MM-dd HH:mm:ss`；该条记录没有创建时间则不生成此控件） |
 
 > **契约稳定性与断言口径说明（43 号实战验收补齐）**：
 > 1. **稳定性边界**：WPF 树中凡带 `x:Name` 的布局/辅助控件也会向 UIA 暴露默认 ID，但**仅本文档二、三节显式登记的 `FsjHud.*` ID 保证跨版本稳定**；未登记的内部命名控件随时可能调整，自动化用例不得依赖。
