@@ -82,6 +82,17 @@ try {
     const a = await import('../src/a2a/cli.mjs');
     await a.run(rest, { json });
     stamp(performance.now() - t0);
+  } else if (cmd === 'check') {
+    const [sub, ...subRest] = rest;
+    if (sub === 'md') {
+      const m = await import('../src/doc/md-check.mjs');
+      const code = await m.run(subRest, { json });
+      if (!subRest.includes('--hook')) stamp(performance.now() - t0);
+      process.exit(code);
+    } else {
+      console.error('用法：fsj check md [--staged | <路径>...] [--fix [--dry-run] [--report <清单.json>]] [--restore <清单.json>] [--install-hook | --uninstall-hook]');
+      process.exit(2);
+    }
   } else if (cmd === 'svc') {
     // 全机统一服务台账、自愈守护与悬浮红绿灯 CLI（12-12 东城令，0 LLM token）
     const s = await import('../src/svc/cli.mjs');
@@ -199,7 +210,7 @@ try {
     console.error(`fsj ${cmd}：M2 实现（PR 第 9 节里程碑），先跑 boot/get/find`);
     process.exit(2);
   } else {
-    console.log('fsj — FSJ 世界接入器 v0.3\n用法：fsj boot | get <rowid> | getr <rowid> | find <词> | tgp <树json路径> | mem <...> | a2a <send|status|bridge|circuit-reset> | svc <status|start|stop|restart|logs|watchdog|api|ui> | chat send/list/read/who [--json]\nM2 桩：decode / log / flow');
+    console.log('fsj — FSJ 世界接入器 v0.3\n用法：fsj boot | get <rowid> | getr <rowid> | find <词> | tgp <树json路径> | check md [...] | mem <...> | a2a <send|status|bridge|circuit-reset> | svc <status|start|stop|restart|logs|watchdog|api|ui> | chat send/list/read/who [--json]\nM2 桩：decode / log / flow');
   }
 } catch (e) {
   process.stderr.write('✘ ' + e.message + '\n');

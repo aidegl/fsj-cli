@@ -1,11 +1,11 @@
 // gewu.mjs — 格物 v0 结构扫描器（六科目，证据到 文件:行）
 // 用法：node src/gewu.mjs <树json路径> [树2 …]   输出格物单 MD 到 workspace/
 //       node src/gewu.mjs --refresh-schema          刷新 schema_registry 判据缓存（HAP 正身→本地）
-//       node src/gewu.mjs --md <文件或目录…>        第七科目「schema违规」：全库 MD frontmatter vs 注册表
+//       node src/gewu.mjs --md <文件或目录…>        第七科目「schema违规」：MD 文档头（判据同 fsj check md）
 // 科目：双正身/断链(docRef,fsj://,nodeRef)/权重打架/判据互斥/id违规/空壳 + schema违规(MD)
 // 严重度：确认（结构性实锤）/苗头（需人工核）。红线：只出单不动刀。
-import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, readdirSync } from 'fs';
-import { dirname, join, extname } from 'path';
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
+import { dirname, join } from 'path';
 import { spawnSync } from 'child_process';
 
 const scanTree = (treePath) => {
@@ -140,60 +140,23 @@ const refreshSchema = () => {
   console.log('schema_registry 缓存已刷新:', slim.length, '行 @', SCHEMA_CACHE);
 };
 
-// frontmatter 解析（够用子集：key: value / key: [a, b]）
-const parseFm = (raw) => {
-  const m = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-  if (!m) return null;
-  const fm = {};
-  for (const line of m[1].split(/\r?\n/)) {
-    const kv = line.match(/^([A-Za-z_][\w-]*)\s*:\s*(.*)$/);
-    if (!kv) continue;
-    let v = kv[2].trim();
-    if (v.startsWith('[') && v.endsWith(']'))
-      v = v.slice(1, -1).split(',').map(s => s.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean);
-    fm[kv[1]] = v;
-  }
-  return fm;
-};
-
-// ---- 第七科目：schema违规（MD frontmatter vs schema_registry active 行） ----
-const scanMd = (targets) => {
-  const { rows, fetched_at, note } = loadSchema();
-  const one = v => Array.isArray(v) ? v[0] : v;
-  const active = (rows || []).filter(r => one(r.status) === 'active'
-    && (Array.isArray(r.applies_to) ? r.applies_to : [r.applies_to]).includes('md_frontmatter'));
-  if (!active.length) throw new Error('schema_registry 判据为空（' + (note || 'fetched ' + fetched_at) + '）——先跑 --refresh-schema');
-  const RULES = {   // check_rule 的机检子集：与注册表 check_rule 文案一一对应
-    user_rowid: v => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(v)),
-    ctime:      v => /^\d{4}-\d{2}-\d{2}/.test(String(v)),
-    utime:      v => /^\d{4}-\d{2}-\d{2}/.test(String(v)),
-    aliases:    v => Array.isArray(v) ? v.length > 0 : !!String(v).trim(),
-  };
-  const files = [];
-  const walk = (p) => {
-    const st = statSync(p);
-    if (st.isDirectory()) readdirSync(p).forEach(x => walk(join(p, x)));
-    else if (extname(p) === '.md') files.push(p);
-  };
-  targets.forEach(walk);
+// ---- 第七科目：schema违规（与 fsj check md 共用同一套严格判据） ----
+const scanMd = async (targets) => {
+  const { checkAll } = await import('./doc/md-check.mjs');
+  const res = checkAll({ targets });
   const items = [];
-  for (const f of files) {
-    const fm = parseFm(readFileSync(f, 'utf8'));
-    if (fm === null) {
-      items.push({ type: 'schema违规', severity: '确认', target: f, claim: '无 frontmatter（schema_registry 要求 md_frontmatter 必备字段）', evidence: f + ':1' });
-      continue;
-    }
-    for (const r of active) {
-      if (!(r.field_name in fm)) {
-        items.push({ type: 'schema违规', severity: '确认', target: f + ':' + r.field_name, claim: `required 字段「${r.field_name}」缺失（${r.version}：${r.check_rule}）`, evidence: f });
-        continue;
-      }
-      const chk = RULES[r.field_name];
-      if (chk && !chk(fm[r.field_name]))
-        items.push({ type: 'schema违规', severity: '确认', target: f + ':' + r.field_name, claim: `「${r.field_name}」不符合判据：${r.check_rule}（实值 ${JSON.stringify(fm[r.field_name]).slice(0, 60)}）`, evidence: f });
+  for (const f of res.files) {
+    for (const v of f.violations) {
+      items.push({
+        type: 'schema违规',
+        severity: '确认',
+        target: `${f.path}:${v.code}`,
+        claim: v.message,
+        evidence: `${f.path}:${v.line}`,
+      });
     }
   }
-  return { items, files: files.length, schema_rows: active.length, fetched_at };
+  return { items, files: res.checked, skipped: res.skipped.length, schema_rows: 4, fetched_at: 'md-check 严格版' };
 };
 
 // ---------- 主流程 ----------
@@ -205,14 +168,14 @@ if (_argv[0] === '--md') {
   const outDir = 'D:/Item/fsj-cli/workspace';
   mkdirSync(outDir, { recursive: true });
   const date = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
-  const r = scanMd(targets);
+  const r = await scanMd(targets);
   const gwId = Math.random().toString(36).slice(2, 14);
   const lines = [
     '# 格物单 ' + gwId + '（' + date + '）— schema 违规（MD）',
     '',
-    '- 扫描对象：' + targets.join('、') + '（命中 MD ' + r.files + ' 份）',
-    '- 判据基准：schema_registry 表缓存（HAP 正身，fetched ' + (r.fetched_at || '?') + '，active 行 ' + r.schema_rows + '）',
-    '- 科目：schema违规（required 缺失 / check_rule 机检不符 / 无 frontmatter）',
+    '- 扫描对象：' + targets.join('、') + '（命中 MD ' + r.files + ' 份，豁免 ' + r.skipped + ' 份）',
+    '- 判据基准：fsj check md 统一规则（user_rowid 名单＋据点双验 / ctime·utime 精确到分 / aliases 含中文 / 禁中文键·空格键·重复键·usr_rowid）',
+    '- 科目：schema违规',
     '- 命中：' + r.items.length + ' 条',
     '- 红线：格物只出单不动刀',
     '',
@@ -223,7 +186,7 @@ if (_argv[0] === '--md') {
   const out = join(outDir, `gewu-${gwId}.md`);
   writeFileSync(out, lines.join('\n') + '\n');
   console.log('格物单已出:', out, '（共 ' + r.items.length + ' 条 / MD ' + r.files + ' 份）');
-  process.exit(0);
+  process.exit(r.items.length ? 1 : 0);
 }
 const outDir = 'D:/Item/fsj3/teams/zsfy/xiaofeng/workspace/project/fsj/fsj-cli/workspace';
 mkdirSync(outDir, { recursive: true });

@@ -1,0 +1,279 @@
+// md-check 文档头安检门测试：规则、豁免、暂存检查、一键修复与撤销、提交前钩子实跑
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { checkText, checkAll, fixAll, planFix, parseFrontmatter, installHook } from '../src/doc/md-check.mjs';
+
+const A = '11111111-1111-4111-8111-111111111111';
+const B = '22222222-2222-4222-8222-222222222222';
+const W = '33333333-3333-4333-8333-333333333333';
+const E1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const E2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const roster = {
+  count: 2, error: null,
+  byRowid: new Map([[A, { user_rowid: A, cn_name: '甲', no: '1' }], [B, { user_rowid: B, cn_name: '乙', no: '2' }]]),
+  byErp: new Map([[E1, { user_rowid: A }], [E2, { user_rowid: B }]]),
+};
+const GOOD = `---\nuser_rowid: ${A}\nctime: 2026-05-01 09:07\nutime: 2026-05-03 18:45\naliases: [测试笔记]\n---\n\n# 测试笔记\n\n正文\n`;
+const codes = (r) => r.violations.map(v => v.code);
+const ENV = { ...process.env, GIT_CONFIG_GLOBAL: '', GIT_CONFIG_NOSYSTEM: '1' };
+
+let tmp; let repo; let rosterPath;
+const p = (...x) => join(repo, ...x);
+const mk = (rel, text) => { mkdirSync(dirname(p(rel)), { recursive: true }); writeFileSync(p(rel), text); };
+const git = (args, env = {}) => {
+  const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', env: { ...ENV, GIT_CONFIG_GLOBAL: join(tmp, 'gitconfig'), ...env } });
+  if (r.status !== 0) throw new Error('git ' + args.join(' ') + '\n' + r.stderr);
+  return r.stdout;
+};
+const rawCommit = () => spawnSync('git', ['-C', repo, '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'x'], { encoding: 'utf8', env: { ...ENV, GIT_CONFIG_GLOBAL: join(tmp, 'gitconfig'), FSJ_TEAMS_JSON: rosterPath } });
+const commit = (msg, date) => { git(['add', '-A']); git(['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', msg], date ? { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } : {}); };
+const fsj = (args) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/fsj.mjs', import.meta.url)), 'check', 'md', ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, FSJ_TEAMS_JSON: rosterPath } });
+
+before(() => {
+  tmp = mkdtempSync(join(tmpdir(), 'fsj-mdcheck-'));
+  repo = join(tmp, 'repo');
+  mkdirSync(repo);
+  writeFileSync(join(tmp, 'gitconfig'), '');
+  rosterPath = join(tmp, 'teams.json');
+  writeFileSync(rosterPath, JSON.stringify({ members: [
+    { no: '1', cn_name: '甲', user_rowid: A, erp_rowid: E1 },
+    { no: '2', cn_name: '乙', user_rowid: B, erp_rowid: E2 },
+  ] }));
+  git(['init', '-q']);
+  git(['config', 'core.autocrlf', 'false']);
+  git(['config', 'user.name', 't']);
+  git(['config', 'user.email', 't@t']);
+  mk('agents/108/001·jia/AGENTS.md', `---\nuser_rowid: ${A}\nno: "1"\ncn_name: 甲\n---\n\n# 甲的宪法\n`);
+  mk('agents/108/002·yi/AGENTS.md', `---\nuser_rowid: ${B}\nno: "2"\ncn_name: 乙\n---\n\n# 乙的宪法\n`);
+  mk('agents/wuming/AGENTS.md', `---\nuser_rowid: ${W}\ncn_name: 无名\n---\n\n# 纪律\n`);
+  mk('agents/wuming/workspace/log.md', `---\nuser_rowid: ${W}\nctime: 2026-05-01 09:07\nutime: 2026-05-03 18:45\naliases: [无名的日志]\n---\n\n正文\n`);
+  mk('shared/notes-good.md', GOOD);
+  mk('agents/108/001·jia/workspace/notes-good.md', GOOD);
+  mk('agents/108/002·yi/workspace/archive/old.md', '没有文档头的归档\n');
+  mk('agents/108/002·yi/workspace/tmp/scratch.md', '没有文档头的临时\n');
+  mk('agents/108/002·yi/workspace/vendor/lib/README.md', '第三方仓库的说明\n');
+  mkdirSync(p('agents/108/002·yi/workspace/vendor/lib/.git'), { recursive: true });
+  commit('初始', '2026-05-01T09:07:30+08:00');
+});
+after(() => { try { rmSync(tmp, { recursive: true, force: true }); } catch { /* 文件被占用时留给系统清理 */ } });
+
+test('文档头解析：顶层键、行内列表、块列表、缩进内容、BOM 与 CRLF', () => {
+  const t = '\uFEFF---\r\nname: x\r\naliases: [甲, "b, c"]\r\nmeta:\r\n  auditor: y\r\ntags:\r\n  - 一\r\n  - 二\r\n# 注释\r\n---\r\n正文\r\n';
+  const r = parseFrontmatter(t);
+  assert.equal(r.bom, true); assert.equal(r.has, true); assert.equal(r.closed, true);
+  assert.deepEqual(r.keys.map(k => k.name), ['name', 'aliases', 'meta', 'tags']);
+  assert.deepEqual(r.keys[1].items, ['甲', 'b, c']); assert.deepEqual(r.keys[3].items, ['一', '二']);
+  assert.equal(r.keys[2].lineNo, 4);
+  assert.equal(t.slice(r.bodyStart), '正文\r\n');
+  assert.equal(parseFrontmatter('# 标题\n').has, false);
+  assert.equal(parseFrontmatter('---\na: 1\n\n正文').closed, false);
+});
+
+test('规则：合规文档零违规；四项缺失、时间格式、键名、身份号逐条报出', () => {
+  const ok = checkText(GOOD, { rel: 'notes-good.md', home: null, roster });
+  assert.deepEqual(ok.violations, []);
+  const bad = checkText(`---\nusr_rowid: ${A}\n任务来源: 东城\nctime: 2026-05-01\nutime: 2026-05-03T18:45:12+08:00\naliases: [favicon 404]\n任务来源: 重复\n---\n正文`, { rel: 'bad.md', home: null, roster });
+  assert.deepEqual(codes(bad), ['old_key', 'bad_key', 'dup_key', 'bad_key', 'missing_user_rowid', 'bad_ctime', 'bad_utime', 'alias_not_chinese']);
+  const none = checkText('没有文档头\n', { rel: 'x.md', home: null, roster });
+  assert.equal(codes(none)[0], 'no_frontmatter'); assert.equal(codes(none).length, 5);
+  const swapped = checkText(`---\nuser_rowid: ${A}\nctime: 2026-05-03 18:45\nutime: 2026-05-01 09:07\naliases: [甲]\n---\n`, { rel: 'a.md', home: null, roster });
+  assert.deepEqual(codes(swapped), ['time_order']);
+  const utc = checkText(`---\nuser_rowid: ${A}\nctime: 2026-05-01 09:07\nutime: 2026-05-03 18:45\naliases: [甲]\n---\n`, { rel: 'a.md', home: null, roster, prevText: `---\nuser_rowid: ${A}\nctime: 2026-05-01 09:07\nutime: 2026-05-03 18:45\naliases: [甲]\n---\n正文\r\n` });
+  assert.deepEqual(codes(utc), ['stale_utime'], '只差换行符不算内容没改——换行符归一后正文不同才算改');
+});
+
+test('身份号：拼音/工牌号、ERP 成员表编号、名单外、据点归属逐条报出；据点宪法自报的号算在册', () => {
+  const head = (id) => `---\nuser_rowid: ${id}\nctime: 2026-05-01 09:07\nutime: 2026-05-03 18:45\naliases: [甲]\n---\n`;
+  const homeA = { name: '001·jia', rowid: A, cn: '甲', declFile: p('agents/108/001·jia/AGENTS.md') };
+  const homeW = { name: 'wuming', rowid: W, cn: '无名', declFile: p('agents/wuming/AGENTS.md') };
+  assert.deepEqual(codes(checkText(head('jia'), { rel: 'a.md', home: homeA, roster })), ['bad_user_rowid']);
+  assert.deepEqual(codes(checkText(head(E1), { rel: 'a.md', home: homeA, roster })), ['erp_rowid']);
+  assert.deepEqual(codes(checkText(head(W), { rel: 'a.md', home: homeA, roster })), ['unknown_user_rowid', 'wrong_owner']);
+  assert.deepEqual(codes(checkText(head(B), { rel: 'a.md', home: homeA, roster })), ['wrong_owner']);
+  assert.deepEqual(codes(checkText(head(W), { rel: 'a.md', home: homeW, roster })), []);
+  assert.deepEqual(codes(checkText(head(A), { rel: 'AGENTS.md', abs: homeA.declFile, home: { ...homeA, rowid: B }, roster })), []);
+});
+
+test('文件名：新增的中文/大写/空格文件名拦下，存量只提示，AGENTS.md 等固定名不管', () => {
+  const ctx = { home: null, roster };
+  assert.ok(codes(checkText(GOOD, { ...ctx, rel: '新文件 名.md', isNew: true, enforceFilename: true })).includes('bad_filename'));
+  assert.equal(checkText(GOOD, { ...ctx, rel: '旧文件.md', isNew: false, enforceFilename: true }).violations.length, 0);
+  assert.equal(checkText(GOOD, { ...ctx, rel: '旧文件.md', isNew: false, enforceFilename: true }).hints[0].code, 'legacy_filename');
+  assert.equal(checkText(GOOD, { ...ctx, rel: 'prd_v1.md', isNew: true, enforceFilename: true }).hints[0].code, 'filename_style');
+  for (const n of ['AGENTS.md', 'CLAUDE.md', 'SKILL.md', 'README.md']) assert.equal(checkText(GOOD, { ...ctx, rel: n, isNew: true, enforceFilename: true }).violations.length, 0);
+});
+
+test('100 条线：据点超线后不能再新建文档，doc-map.md 本身不算', () => {
+  const homeA = { name: '001·jia', rowid: A, cn: '甲' };
+  assert.ok(codes(checkText(GOOD, { rel: 'n.md', isNew: true, home: homeA, roster, homeCount: 101 })).includes('file_limit'));
+  assert.equal(checkText(GOOD, { rel: 'n.md', isNew: true, home: homeA, roster, homeCount: 101, fileLimit: 0 }).violations.length, 0);
+  assert.equal(checkText(GOOD, { rel: 'doc-map.md', isNew: true, home: homeA, roster, homeCount: 101 }).violations.length, 0);
+});
+
+test('收集范围：外部独立仓库、archive、tmp 自动豁免；据点按 agents/<组>/<据点> 认', () => {
+  const r = checkAll({ cwd: repo, targets: ['.'], rosterPath });
+  assert.deepEqual(r.files.map(f => f.path).sort(), ['agents/108/001·jia/AGENTS.md', 'agents/108/001·jia/workspace/notes-good.md', 'agents/108/002·yi/AGENTS.md', 'agents/wuming/AGENTS.md', 'agents/wuming/workspace/log.md', 'shared/notes-good.md']);
+  assert.equal(r.skipped.length, 3);
+  assert.ok(r.skipped.some(s => s.reason.includes('外部独立仓库')));
+  const by = Object.fromEntries(r.files.map(f => [f.path, f]));
+  assert.equal(by['agents/wuming/workspace/log.md'].ok, true);
+  for (const k of Object.keys(by)) if (k.endsWith('AGENTS.md')) assert.ok(codes(by[k]).includes('missing_ctime'));
+});
+
+test('暂存检查：只看本次暂存的 .md；内容改了 utime 没动会被拦；单纯改名不拦', () => {
+  mk('agents/108/001·jia/workspace/notes-bad.md', '没有文档头的新文件\n');
+  mk('shared/notes-good.md', GOOD.replace('正文', '改了正文'));
+  mk('shared/only.txt', '不是 md\n');
+  git(['add', 'agents/108/001·jia/workspace/notes-bad.md', 'shared/notes-good.md', 'shared/only.txt']);
+  const r = checkAll({ cwd: repo, staged: true, rosterPath });
+  assert.deepEqual(r.files.map(f => f.path).sort(), ['agents/108/001·jia/workspace/notes-bad.md', 'shared/notes-good.md']);
+  assert.deepEqual(codes(r.files.find(f => f.path.includes('notes-bad'))), ['no_frontmatter', 'missing_user_rowid', 'missing_ctime', 'missing_utime', 'missing_aliases']);
+  assert.deepEqual(codes(r.files.find(f => f.path === 'shared/notes-good.md')), ['stale_utime']);
+  git(['reset', '-q', '--hard']);
+  git(['mv', 'shared/notes-good.md', 'shared/notes-renamed.md']);
+  const r2 = checkAll({ cwd: repo, staged: true, rosterPath });
+  assert.equal(r2.files.length, 1); assert.equal(r2.files[0].ok, true);
+  git(['mv', 'shared/notes-renamed.md', 'shared/notes-good.md']);
+});
+
+test('修复时间：没写时间的按 Git 真实提交分钟补；只写日期的取当天提交分钟；改名后的文件跟着旧名的提交史', () => {
+  const agents = fixAll({ cwd: repo, targets: ['agents/108/001·jia/AGENTS.md'], rosterPath, apply: false }).entries[0];
+  assert.ok(agents.after_header.includes('ctime: 2026-05-01 09:07') && agents.after_header.includes('utime: 2026-05-01 09:07'), agents.after_header);
+  mk('shared/notes-date.md', `---\nuser_rowid: ${A}\nctime: 2026-05-03\naliases: [只写了日期]\n---\n正文\n`);
+  commit('日期版', '2026-05-03T18:45:30+08:00');
+  git(['mv', 'shared/notes-date.md', 'shared/notes-renamed.md']);
+  writeFileSync(p('shared/notes-renamed.md'), readFileSync(p('shared/notes-renamed.md'), 'utf8').replace('正文', '改了正文'));
+  commit('改名并修改', '2026-05-06T08:20:10+08:00');
+  const e = fixAll({ cwd: repo, targets: ['shared/notes-renamed.md'], rosterPath, apply: false }).entries[0];
+  assert.ok(e.after_header.includes('ctime: 2026-05-03 18:45'), e.after_header);
+  assert.ok(e.after_header.includes('utime: 2026-05-06 08:20'), e.after_header);
+  assert.equal(readFileSync(p('shared/notes-renamed.md'), 'utf8').includes('ctime: 2026-05-03\n'), true, '预演不落盘');
+});
+
+test('一键修复（预演不落盘）：四项按 Git 真实提交分钟补齐；别人的身份号改成据点主人的；定不了的写进人工清单', () => {
+  mk('agents/108/001·jia/workspace/notes-plain.md', '# 纯文档没有头\n\n第二行\n');
+  mk('shared/notes-crlf.md', '\uFEFF---\r\nusr_rowid: ' + A + '\r\nctime: 2026-05-03\r\nutime: 2026-05-03T18:45:12+08:00\r\n---\r\n# 带旧键的笔记\r\n正文\r\n');
+  mk('shared/notes-erp.md', `---\nuser_rowid: ${E1}\nctime: 2026-05-01 09:07\nutime: 2026-05-03 18:45\naliases: [成员测试]\n---\n正文\n`);
+  mk('agents/108/002·yi/workspace/notes-other.md', `---\nuser_rowid: ${A}\nctime: 2026-05-01 09:07\nutime: 2026-05-03 18:45\naliases: [别人的笔记]\n---\n正文\n`);
+  mk('shared/notes-cn-key.md', `---\nuser_rowid: ${A}\nctime: 2026-05-01 09:07\nutime: 2026-05-03 18:45\naliases: [甲]\n状态: 草稿\n---\n正文\n`);
+  commit('补几份待修文档', '2026-05-03T18:45:30+08:00');
+  const before = readFileSync(p('shared/notes-crlf.md'), 'utf8');
+  const m = fixAll({ cwd: repo, targets: ['agents/108/001·jia/workspace/notes-plain.md', 'shared/notes-crlf.md', 'shared/notes-erp.md', 'agents/108/002·yi/workspace/notes-other.md', 'shared/notes-cn-key.md'], rosterPath, apply: false });
+  assert.equal(readFileSync(p('shared/notes-crlf.md'), 'utf8'), before);
+  const e = Object.fromEntries(m.entries.map(x => [x.path, x]));
+  assert.deepEqual(Object.keys(e).sort(), ['agents/108/001·jia/workspace/notes-plain.md', 'agents/108/002·yi/workspace/notes-other.md', 'shared/notes-crlf.md', 'shared/notes-erp.md']);
+  assert.equal(e['agents/108/001·jia/workspace/notes-plain.md'].after_header, `---\nuser_rowid: ${A}\nctime: 2026-05-03 18:45\nutime: 2026-05-03 18:45\naliases: [纯文档没有头]\n---\n\n`);
+  assert.equal(e['shared/notes-crlf.md'].after_header, `\uFEFF---\r\nuser_rowid: ${A}\r\nctime: 2026-05-03 18:45\r\nutime: 2026-05-03 18:45\r\naliases: [带旧键的笔记]\r\n---\r\n`);
+  assert.ok(e['shared/notes-erp.md'].after_header.includes('user_rowid: ' + A));
+  assert.ok(e['agents/108/002·yi/workspace/notes-other.md'].after_header.includes('user_rowid: ' + B));
+  const cnManual = m.manual.find(x => x.path === 'shared/notes-cn-key.md');
+  assert.ok(cnManual && cnManual.notes.some(x => x.includes('中文键名')), JSON.stringify(m.manual));
+});
+
+test('一键修复（实跑）＋撤销：改完能过检查，正文不变，按清单能一字不差撤回', () => {
+  const rels = ['agents/108/001·jia/workspace/notes-plain.md', 'shared/notes-crlf.md'];
+  const before = Object.fromEntries(rels.map(rel => [rel, readFileSync(p(rel), 'utf8')]));
+  const report = join(tmp, 'manifest.json');
+  const m = fixAll({ cwd: repo, targets: ['.'], rosterPath, apply: true, reportPath: report });
+  assert.equal(m.applied, true); assert.equal(m.summary.changed, m.entries.length);
+  const r = checkAll({ cwd: repo, targets: ['.'], rosterPath });
+  assert.deepEqual(r.files.filter(f => !f.ok).map(f => f.path), ['shared/notes-cn-key.md']);
+  const plain = readFileSync(p('agents/108/001·jia/workspace/notes-plain.md'), 'utf8');
+  assert.equal(plain, `---\nuser_rowid: ${A}\nctime: 2026-05-03 18:45\nutime: 2026-05-03 18:45\naliases: [纯文档没有头]\n---\n\n# 纯文档没有头\n\n第二行\n`);
+  assert.equal(readFileSync(p('shared/notes-crlf.md'), 'utf8').endsWith('---\r\n# 带旧键的笔记\r\n正文\r\n'), true);
+  const back = fsj(['--restore', report]);
+  assert.equal(back.status, 0, back.stderr);
+  for (const [rel, text] of Object.entries(before)) assert.equal(readFileSync(p(rel), 'utf8'), text);
+});
+
+test('有未提交改动的文件不抢着动，列进跳过清单', () => {
+  mk('shared/notes-dirty.md', '没头也没提交\n');
+  const m = fixAll({ cwd: repo, targets: ['shared/notes-dirty.md'], rosterPath, apply: true });
+  assert.equal(m.entries.some(e => e.path === 'shared/notes-dirty.md'), false);
+  assert.ok(m.skipped.some(s => s.path === 'shared/notes-dirty.md' && s.reason.includes('没进版本库')));
+  assert.equal(readFileSync(p('shared/notes-dirty.md'), 'utf8'), '没头也没提交\n');
+  rmSync(p('shared/notes-dirty.md'));
+});
+
+test('暂存一键修复：补齐四项、utime 更新到这次修改，并自动重新暂存；随后提交放行', () => {
+  mk('agents/108/001·jia/workspace/notes-new.md', '# 全新文档\n\n正文\n');
+  mk('shared/notes-good.md', GOOD.replace('正文', '第二次改'));
+  git(['add', 'agents/108/001·jia/workspace/notes-new.md', 'shared/notes-good.md']);
+  const fixed = fsj(['--fix', '--staged']);
+  assert.equal(fixed.status, 0, fixed.stderr);
+  const text = readFileSync(p('shared/notes-good.md'), 'utf8');
+  assert.equal(text.includes('utime: 2026-05-03 18:45'), false);
+  assert.equal(git(['diff', '--name-only']).trim(), '', '修复后应已重新暂存');
+  const r = checkAll({ cwd: repo, staged: true, rosterPath });
+  assert.equal(r.failed, 0, JSON.stringify(r.files.filter(f => !f.ok)));
+  commit('暂存修复后提交');
+  assert.ok(git(['log', '-1', '--format=%s']).includes('暂存修复后提交'));
+});
+
+test('提交前钩子实跑：不合规的提交被拦；修好放行；门自己跑不起来也拦；别人的钩子不覆盖', () => {
+  assert.equal(installHook(repo).installed, true);
+  assert.ok(existsSync(join(repo, '.git', 'hooks', 'pre-commit')));
+  mk('shared/notes-nofix.md', '不合规\n');
+  git(['add', 'shared/notes-nofix.md']);
+  const blocked = rawCommit();
+  assert.notEqual(blocked.status, 0);
+  assert.ok((blocked.stdout + blocked.stderr).includes('不合规'), blocked.stdout + blocked.stderr);
+  assert.equal(git(['log', '-1', '--format=%s']).trim(), '暂存修复后提交');
+  const hookFile = join(repo, '.git', 'hooks', 'pre-commit');
+  writeFileSync(hookFile, readFileSync(hookFile, 'utf8').replace(/NODE="[^"]+"/, 'NODE="Z:/no/such/node.exe"'));
+  mk('shared/notes-ok.md', GOOD);
+  git(['add', 'shared/notes-ok.md']);
+  const broken = rawCommit();
+  assert.notEqual(broken.status, 0);
+  assert.ok(broken.stderr.includes('跑不起来'), broken.stderr);
+  installHook(repo);
+  git(['reset', '-q', '--hard']);
+  mk('shared/notes-ok.md', GOOD);
+  git(['add', 'shared/notes-ok.md']);
+  rawCommit();
+  assert.equal(git(['log', '-1', '--format=%s']).trim(), 'x');
+  const other = join(tmp, 'other');
+  spawnSync('git', ['init', '-q', other]);
+  mkdirSync(join(other, '.git', 'hooks'), { recursive: true });
+  writeFileSync(join(other, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\necho custom\n');
+  assert.throws(() => installHook(other), /别的 pre-commit/);
+  assert.equal(readFileSync(join(other, '.git', 'hooks', 'pre-commit'), 'utf8'), '#!/bin/sh\necho custom\n');
+  assert.equal(installHook(repo, { uninstall: true }).removed, true);
+  assert.equal(existsSync(hookFile), false);
+});
+
+test('命令行：不合规退出码 1、合规 0、用法错误 2，--json 出结构', () => {
+  assert.equal(fsj(['shared']).status, 1);
+  const good = fsj(['shared/notes-good.md']);
+  assert.equal(good.status, 0, good.stdout);
+  const js = JSON.parse(fsj(['--json', 'shared/notes-good.md']).stdout);
+  assert.equal(js.failed, 0); assert.equal(js.files[0].ok, true);
+  assert.equal(fsj(['shared', '--dry-run']).status, 2);
+  assert.equal(fsj(['--help']).status, 0);
+});
+
+test('planFix 单元：别名取一级标题（太长截到第一个分隔符）；定不了作者的不乱填', () => {
+  const homeB = { name: '002·yi', rowid: B, cn: '乙' };
+  const r1 = planFix({ text: `---\nuser_rowid: gongsunrui\nctime: 2026-05-01\nutime: 2026-05-03\n---\n# 某方案：${'很长'.repeat(20)}的标题（附说明）\n正文\n`, rel: 'plan.md', home: homeB, roster, gitTimes: ['2026-05-03 18:45'], fileTimes: null });
+  assert.ok(r1.text.includes('user_rowid: ' + B) && r1.text.includes('ctime: 2026-05-03 18:45') && r1.text.includes('aliases: [某方案]'), r1.text);
+  const r2 = planFix({ text: `---\nctime: 2026-05-01 09:07\nutime: 2026-05-03 18:45\naliases: [favicon 404]\n---\n正文\n`, rel: 'no-id.md', home: null, roster });
+  assert.equal(r2.text.includes('user_rowid'), false);
+  assert.ok(r2.manual.some(m => m.includes('定不了作者身份号')));
+  assert.ok(r2.manual.some(m => m.includes('没有中文名')));
+  const r3 = planFix({ text: `---\nuser_rowid: ${A}\nctime: 2026-05-03 18:45\nutime: 2026-05-03 18:45\naliases: [甲]\n---\n正文\n`, rel: 'swap.md', home: null, roster, prevText: `---\nuser_rowid: ${A}\nctime: 2026-05-03 18:45\nutime: 2026-05-03 18:45\naliases: [甲]\n---\n旧正文\n`, nowText: '2026-06-01 12:00' });
+  assert.ok(r3.text.includes('utime: 2026-06-01 12:00'), r3.text);
+});
+
+test('跨仓传绝对路径检查：当前目录在别的仓库时仍按目标所在仓库识别，不误当外部仓库跳过', () => {
+  const other = join(tmp, 'other-cwd');
+  mkdirSync(other, { recursive: true });
+  spawnSync('git', ['init', '-q', other]);
+  const r = checkAll({ cwd: other, targets: [p('shared/notes-good.md')], rosterPath });
+  assert.equal(r.checked, 1);
+  assert.equal(r.failed, 0);
+});
