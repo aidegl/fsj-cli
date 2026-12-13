@@ -74,15 +74,22 @@ export function isInside(child, parent) {
   return c === p || c.startsWith(p + '/');
 }
 
-export function loadPrivatePhrases(privatePatternsPath) {
-  if (!privatePatternsPath || !existsSync(privatePatternsPath)) return [];
+// 读隐私词配置：state 为 missing（没配）/ ok / broken（文件在但不是合法 JSON）。坏了不能悄悄当没配，调用方要能报出来
+export function readPrivatePhraseFile(privatePatternsPath) {
+  if (!privatePatternsPath || !existsSync(privatePatternsPath)) return { phrases: [], state: 'missing' };
   try {
-    const raw = JSON.parse(readFileSync(privatePatternsPath, 'utf8'));
+    // 记事本存的文件开头带 BOM，JSON.parse 不认，先去掉
+    const raw = JSON.parse(readFileSync(privatePatternsPath, 'utf8').replace(/^\uFEFF/, ''));
     const list = Array.isArray(raw) ? raw : raw.phrases;
-    return (Array.isArray(list) ? list : []).map((x) => String(x).trim()).filter((x) => x.length >= 4);
+    if (!Array.isArray(list)) return { phrases: [], state: 'broken' };
+    return { phrases: list.map((x) => String(x).trim()).filter((x) => x.length >= 4), state: 'ok' };
   } catch {
-    return [];
+    return { phrases: [], state: 'broken' };
   }
+}
+
+export function loadPrivatePhrases(privatePatternsPath) {
+  return readPrivatePhraseFile(privatePatternsPath).phrases;
 }
 
 // 命中只报"命中了哪类特征"，绝不回显密钥或口令本身

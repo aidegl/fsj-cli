@@ -7,7 +7,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { execFile as execFileCb } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { openMemDb, ensureSubconsciousTables, readConfig, nowIso8 } from './schema.mjs';
-import { applyProposals, isForbiddenAction, loadPrivatePhrases, findSecret } from './guard.mjs';
+import { applyProposals, isForbiddenAction, readPrivatePhraseFile, findSecret } from './guard.mjs';
 import { detectNewTask } from './task-gate.mjs';
 import { deliverReminders, formatReminderContext } from './reminder.mjs';
 
@@ -276,6 +276,11 @@ export function resolveOptions(opts = {}) {
   };
 }
 
+// 文件的「修改时间:大小」戳，用来发现隐私词配置有没有被改过；文件不在返回 null
+function fileStamp(p) {
+  try { const st = statSync(p); return `${st.mtimeMs}:${st.size}`; } catch { return null; }
+}
+
 // 读工作区一份文档：只取开头一段（交接日志最新一段在顶部），不碰二进制
 export function readDocForDigest(abs, { maxFileChars = DEFAULTS.maxFileChars, maxFileBytes = DEFAULTS.maxFileBytes } = {}) {
   const st = statSync(abs);
@@ -434,7 +439,8 @@ export function createSubconscious(userOpts = {}) {
   const db = userOpts.db || openMemDb(o.dbPath);
   ensureSubconsciousTables(db);
   const ollama = userOpts.ollama || createOllama(o.ollama);
-  const privatePhrases = userOpts.privatePhrases || loadPrivatePhrases(o.privatePatternsPath);
+  const injectedPhrases = Array.isArray(userOpts.privatePhrases);
+  const privatePhrases = injectedPhrases ? userOpts.privatePhrases : readPrivatePhraseFile(o.privatePatternsPath).phrases;
   const timers = userOpts.timers || { setTimer: setTimeout, clearTimer: clearTimeout };
   const gpuState = userOpts.gpuState || (process.platform === 'win32' && (o.gpuMinFreeMiB > 0 || o.gpuMaxUtilPct > 0) ? queryGpuState : async () => null);
   const sleep = userOpts.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
@@ -475,6 +481,21 @@ export function createSubconscious(userOpts = {}) {
     modelUsedSinceUnload: false,
     force: Boolean(userOpts.force),
     stats: { digest_runs: 0, files_done: 0, files_skipped: 0, insights_stored: 0, drafts_written: 0, red_blocked: 0, yellow_drafts: 0, gpu_defers: 0, last_flush: null, last_flush_at: null, vram_released: null, last_error: null },
+  };
+
+  // 隐私词由东城本人在 config/subconscious-private.json 里填：文件一改，下一批就用新名单，不用重启后台。日志只报条数，绝不回显词本身
+  let phraseStamp = injectedPhrases ? null : fileStamp(o.privatePatternsPath);
+  state.refreshPrivatePhrases = () => {
+    if (injectedPhrases) return false;
+    const stamp = fileStamp(o.privatePatternsPath);
+    if (stamp === phraseStamp) return false;
+    phraseStamp = stamp;
+    const cur = readPrivatePhraseFile(o.privatePatternsPath);
+    state.privatePhrases = cur.phrases;
+    if (cur.state === 'broken') log('WRN', '隐私词配置文件不是合法 JSON，暂按 0 条处理，请修正', { key: 'private_broken', minGapMs: 1800000 });
+    else if (cur.state === 'missing') log('INF', '隐私词配置文件不在了，按 0 条处理');
+    else log('INF', `隐私词配置已重新加载：${cur.phrases.length} 条`);
+    return true;
   };
 
   state.enqueue = (abs, mtimeMs = null) => {
@@ -559,6 +580,7 @@ export function createSubconscious(userOpts = {}) {
   state.flush = async () => {
     if (state.busy || state.stopped || state.pending.size === 0) return { ran: false };
     state.busy = true;
+    state.refreshPrivatePhrases();
     const wasPending = state.pending.size;
     try {
       if (!(await state.ensureOllama())) {
@@ -753,7 +775,7 @@ export function ask({ dbPath, agentId, prompt, sessionId = 'manual', privatePhra
     if (!givenDb) db.exec('PRAGMA busy_timeout = 1500;'); // 钩子路径宁可不递，也不卡对话
     ensureSubconsciousTables(db);
     const o = resolveOptions({ dbPath: full, agentId, db });
-    const phrases = privatePhrases || loadPrivatePhrases(o.privatePatternsPath);
+    const phrases = privatePhrases || readPrivatePhraseFile(o.privatePatternsPath).phrases;
     const since = iso8At(now - 24 * 3600 * 1000);
     const recent = db.prepare('SELECT id, task_text, detected_at FROM subconscious_tasks WHERE session_id = ? AND detected_at >= ? ORDER BY detected_at DESC LIMIT 20')
       .all(sessionId, since);
@@ -773,11 +795,11 @@ export function ask({ dbPath, agentId, prompt, sessionId = 'manual', privatePhra
   }
 }
 
-export function readSubconsciousStatus({ dbPath, agentId = null, runtimeDir = undefined } = {}) {
+export function readSubconsciousStatus({ dbPath, agentId = null, runtimeDir = undefined, privatePatternsPath = undefined } = {}) {
   if (!dbPath) return { ok: false, error: '未指定记忆库' };
   const full = resolve(dbPath);
   if (!existsSync(full)) return { ok: false, error: `未找到记忆库 ${full}` };
-  const o = resolveOptions({ dbPath: full, agentId, runtimeDir });
+  const o = resolveOptions({ dbPath: full, agentId, runtimeDir, privatePatternsPath });
   let heartbeat = null;
   try { heartbeat = JSON.parse(readFileSync(o.heartbeatPath, 'utf8')); } catch {}
   const db = openMemDb(full);
@@ -809,6 +831,8 @@ export function readSubconsciousStatus({ dbPath, agentId = null, runtimeDir = un
       digests_done: Number(db.prepare("SELECT COUNT(*) AS c FROM subconscious_digests WHERE status != 'error'").get().c),
       guard: { red_blocked: Number(guard.red_blocked || 0), yellow_drafts: Number(guard.yellow_drafts || 0) },
       reminders: { delivered: Number(rem.delivered || 0), useful: Number(rem.useful || 0), rework_avoided: Number(rem.rework_avoided || 0), pending: Number(rem.pending || 0) },
+      // 只报状态和条数，不读出词本身
+      private_phrases: (() => { const p = readPrivatePhraseFile(o.privatePatternsPath); return { state: p.state, count: p.phrases.length }; })(),
     };
   } finally {
     db.close();

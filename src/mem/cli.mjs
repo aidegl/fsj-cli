@@ -437,7 +437,7 @@ export async function run(rawArgs, { json = false } = {}) {
     const runtimeDir = flags['runtime-dir'] ? resolve(String(flags['runtime-dir'])) : (svc?.runtimeDir || undefined);
 
     if (action === 'status') {
-      const res = readSubconsciousStatus({ dbPath: dbPath || findMemDb(flags.cwd), agentId: svcOpts.agentId || null, runtimeDir });
+      const res = readSubconsciousStatus({ dbPath: dbPath || findMemDb(flags.cwd), agentId: svcOpts.agentId || null, runtimeDir, privatePatternsPath: svcOpts.privatePatternsPath });
       emit(res, (r) => {
         if (!r.ok) return `【mem sub status】✘ ${r.error}`;
         const hb = r.heartbeat || {};
@@ -450,6 +450,7 @@ export async function run(rawArgs, { json = false } = {}) {
           `  经验库：${r.insights_active} 条在用经验｜已整理 ${r.digests_done} 份文件｜记忆库 ${r.db_path}`,
           `  提醒战绩：递出 ${rem.delivered} 次｜确认有用 ${rem.useful} 次｜帮避开返工 ${rem.rework_avoided} 次｜待反馈 ${rem.pending} 条`,
           `  草稿区：${r.drafts_dir}`,
+          `  隐私词过滤：${r.private_phrases?.state === 'ok' ? `已配 ${r.private_phrases.count} 条` : r.private_phrases?.state === 'broken' ? '文件不是合法 JSON，当前按 0 条处理' : '未配置'}（改了配置文件不用重启，下一批自动生效）`,
           `  日志：${r.log_file}${hb.last_error ? `\n  最近一次异常：${hb.last_error}` : ''}`,
         ].join('\n');
       });

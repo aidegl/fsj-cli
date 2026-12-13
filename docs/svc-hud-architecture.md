@@ -1,7 +1,7 @@
 ---
 user_rowid: a8515e76-7b02-4baf-bedd-3ff011b1a9e5
 ctime: 2026-12-13 22:45
-utime: 2026-12-14 00:43
+utime: 2026-12-14 01:05
 aliases:
   - FSJ 守护悬浮窗与本机潜意识闭环技术架构文档
   - 守护悬浮窗技术架构文档
@@ -242,6 +242,7 @@ aliases:
 | `keepAliveSec` | `60` | 推理请求兜底保活 60 秒；**且每批结束立刻发 `/api/generate {model, keep_alive: 0}` 主动卸载显存** |
 | `gpuMinFreeMiB` / `gpuMaxUtilPct` | `2048` / `50` | 每批开工前经 `nvidia-smi` 连续采 3 次样本，显存不足 2 GB 或显卡利用率 ≥50% 则延后 60 秒 |
 | `ERROR_RETRY_MS` | `6 小时` | 模型输出解析失败时记 `error`，6 小时内不反复重试 |
+| `privatePatternsPath` | `config/subconscious-private.json` | 东城本人的隐私词清单（不入仓；样例 `subconscious-private.example.json` 入仓，只有结构）。每批整理前比对文件「修改时间:大小」，改了就重读，不用重启；开新活递提醒时现读。文件不是合法 JSON 时记一条告警并按 0 条处理，不悄悄当没配；日志与状态命令只报状态和条数，不回显词 |
 | 排除目录 | `node_modules`, `.git`, `archive`, `tmp`, `.backups`, `dist`, `build`, `out`, `.next`, `.venv`, `venv`, `__pycache__`, `.obsidian`, `.playwright-mcp`, `.claude`, `workspace/memory`, `subconscious-drafts` | 另在 `services.json` 里可按据点追加 `sub.exclude`（如 052 排除了 `project` 与 `memory-backup-murongfeng`） |
 
 ---
@@ -324,7 +325,7 @@ aliases:
 
 ## 9. 自动化测试与实机实测记录
 
-### 9.1 自动化测试套件（68 / 68 全过，2026-12-14 实跑）
+### 9.1 自动化测试套件（69 / 69 全过，2026-12-14 实跑）
 
 运行命令：
 
@@ -350,6 +351,7 @@ node --test --test-force-exit D:\Item\fsj-cli\tests\mem.test.mjs D:\Item\fsj-cli
 - `SUB-14` CLI `status / ask（手动与钩子）/ guard-test` 端到端与零输出验证
 - `SUB-15` 强制重整归档同源未确认旧经验、过滤指向自身的无效建议、无目标禁止动作照拦
 - `SUB-16` 一键装钩子（预演不动文件、重复跑不装两份、原文件先备份、坏文件拒绝改、卸干净）
+- `SUB-17` 隐私词配置（样例文件无实词、填完不用重启下一批生效、坏文件报出来、状态只报条数）
 
 ### 9.2 052 据点实机验证实测数（2026-12-13）
 

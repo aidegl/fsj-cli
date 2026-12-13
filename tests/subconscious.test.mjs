@@ -12,7 +12,7 @@ import { initSchema, openMemDb } from '../src/mem/schema.mjs';
 import { computeFieldHealth, recordReminder, recordReminderFeedback } from '../src/mem/governance.mjs';
 import { detectNewTask } from '../src/mem/task-gate.mjs';
 import { applyHook, HOOK_COMMAND, planHook } from '../src/mem/hook-install.mjs';
-import { runGuardSelfTest, classify } from '../src/mem/guard.mjs';
+import { runGuardSelfTest, classify, readPrivatePhraseFile } from '../src/mem/guard.mjs';
 import {
   DEFAULTS,
   DEFAULT_SUB_EXCLUDES,
@@ -772,5 +772,64 @@ test('SUB-16 一键装钩子：装进指定据点的本地会话配置，重复�
     }
   } finally {
     cleanupDir(dir);
+  }
+});
+
+test('SUB-17 隐私词配置：样例文件只有结构没有内容；东城填完不用重启、下一批就生效；文件坏了报出来，不悄悄当没配', { timeout: 90000 }, async () => {
+  const fx = makeFixture();
+  const ollama = await startMockOllama({ reply: GOOD_REPLY });
+  const phraseFile = join(fx.dir, 'subconscious-private.json');
+  const exampleFile = resolve(HERE, '../config/subconscious-private.example.json');
+  try {
+    // 样例文件：合法 JSON、一条词都没有；照它建的真实配置读出来是「已配 0 条」
+    assert.deepEqual(JSON.parse(readFileSync(exampleFile, 'utf8')).phrases, []);
+    assert.deepEqual(readPrivatePhraseFile(exampleFile), { phrases: [], state: 'ok' });
+
+    // 没配 / 记事本存的（开头带 BOM）/ 坏文件，三种情况分得清
+    assert.deepEqual(readPrivatePhraseFile(join(fx.dir, 'nope.json')), { phrases: [], state: 'missing' });
+    writeFileSync(phraseFile, `\uFEFF{"phrases":["${PRIVATE}","短"]}`);
+    assert.deepEqual(readPrivatePhraseFile(phraseFile), { phrases: [PRIVATE], state: 'ok' }, '去掉开头 BOM；不足 4 个字的不要');
+    writeFileSync(phraseFile, '{ 坏掉的');
+    assert.deepEqual(readPrivatePhraseFile(phraseFile), { phrases: [], state: 'broken' });
+
+    // 后台启动时还没配隐私词，启动之后东城才把文件填好：不重启，第一批就按新名单办
+    rmSync(phraseFile);
+    writeDoc(fx.root, 'workspace/notes/plan.md', `# 计划\n\n下周安排：先做片头再做片尾。暗号 ${PRIVATE}\n`);
+    const state = mkState(fx, {
+      dbPath: fx.dbPath, db: fx.db, workspaceRoot: fx.root, runtimeDir: fx.runtimeDir, ollama: createOllama({ baseUrl: ollama.baseUrl }),
+      privatePatternsPath: phraseFile, echoLog: false, gpuState: async () => null, pullUpOllama: async () => true,
+    });
+    assert.equal(state.enqueueWarmup(), 1);
+    writeFileSync(phraseFile, JSON.stringify({ phrases: [PRIVATE] }));
+    const first = await state.flush();
+    assert.equal(first.results[0].skipped, 'private', '启动后才填的隐私词，第一批就拦下');
+    assert.equal(ollama.chatCalls().length, 0, '带隐私词的文件不送模型');
+    assert.ok(state.logLines.some((l) => l.includes('隐私词配置已重新加载：1 条')));
+    assert.ok(state.logLines.every((l) => !l.includes(PRIVATE)), '日志只报条数，不回显词');
+
+    // 文件没再改过：不重复读、不重复记
+    const logged = state.logLines.length;
+    assert.equal(state.refreshPrivatePhrases(), false);
+    assert.equal(state.logLines.length, logged);
+
+    // 文件改坏了：报出来，按 0 条处理，后台照常干活不崩
+    writeFileSync(phraseFile, '{ 坏掉的');
+    state.enqueue(join(fx.root, 'workspace/notes/plan.md'));
+    const second = await state.flush();
+    assert.equal(second.results[0].skipped, undefined, '隐私词坏了就没有可拦的词，文件照常整理');
+    assert.equal(second.results[0].ok, true);
+    assert.ok(state.logLines.some((l) => l.includes('WRN') && l.includes('隐私词配置文件不是合法 JSON')));
+
+    // 状态命令只报状态和条数
+    assert.deepEqual(readSubconsciousStatus({ dbPath: fx.dbPath, privatePatternsPath: phraseFile }).private_phrases, { state: 'broken', count: 0 });
+    writeFileSync(phraseFile, JSON.stringify({ phrases: [PRIVATE, '另一个足够长的词'] }));
+    const st = readSubconsciousStatus({ dbPath: fx.dbPath, privatePatternsPath: phraseFile });
+    assert.deepEqual(st.private_phrases, { state: 'ok', count: 2 });
+    assert.equal(JSON.stringify(st).includes(PRIVATE), false, '状态里不回显词');
+  } finally {
+    await ollama.close();
+    fx.db.close();
+    cancelAll(fx);
+    cleanupDir(fx.dir);
   }
 });
