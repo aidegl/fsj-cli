@@ -27,6 +27,7 @@ import {
 } from './scanner.mjs';
 import { recallDifyAndCompare, syncToDify } from './dify.mjs';
 import { ask as askSubconscious, readSubconsciousStatus, runDaemon, runDigestOnce } from './subconscious.mjs';
+import { applyHook, planHook } from './hook-install.mjs';
 import { runGuardSelfTest } from './guard.mjs';
 
 // 从会话工作目录向上找最近的 workspace/memory/memory.db（钩子里拿到的是会话当前目录）
@@ -100,6 +101,7 @@ function printUsage() {
     '  fsj mem causal      add | update | list --db <path>',
     '  fsj mem reminder    list | feedback --db <path>',
     '  fsj mem sub        status | digest | ask | guard-test | run --db <path> [--svc <服务id>] [--runtime-dir <dir>]（本机潜意识后台）',
+    '  fsj mem sub hook   [--cwd <据点目录>] [--dry-run] [--uninstall]（把「开新活时递提醒」的会话钩子装进该据点，重复跑不会装两份）',
     '  fsj mem reconcile   --db <path> [--diff] [--fix] [--snapshot <file.jsonl>]',
     '  fsj mem restore     --db <new.db> --root <dir> --snapshot <file.jsonl>',
     '  fsj mem sync-dify   --db <path> [--dry-run] [--base-url <url>] [--dataset-id <id>] [--dataset-name <name>] [--env-file <path>]',
@@ -510,13 +512,40 @@ export async function run(rawArgs, { json = false } = {}) {
       return;
     }
 
+    if (action === 'hook') {
+      // 在谁的目录下跑就装进谁的据点：往 .claude/settings.local.json 加一条「开新活时递提醒」的会话钩子
+      const cwd = flags.cwd ? resolve(String(flags.cwd)) : process.cwd();
+      const plan = planHook({
+        cwd,
+        uninstall: Boolean(flags.uninstall),
+        ...(flags['backup-dir'] ? { backupDir: resolve(String(flags['backup-dir'])) } : {}),
+      });
+      const res = flags['dry-run'] ? { ...plan, wrote: false, dry_run: true } : applyHook(plan);
+      const brief = { ...res };
+      delete brief.before;
+      delete brief.after;
+      emit(brief, (r) => {
+        const verb = r.action === 'uninstall' ? '卸下钩子' : '装上钩子';
+        const state = r.changed
+          ? (r.wrote ? `✓ 已${verb}` : `将${verb}（预演，没动文件）`)
+          : `已是${r.action === 'uninstall' ? '没装' : '装好'}的状态，没动`;
+        const lines = [`【mem sub hook】${state}`, `  配置文件：${r.settings_path}`];
+        if (r.changed) lines.push(r.existed ? `  原文件备份到：${r.backup_path}` : '  原本没有这个文件，新建');
+        if (r.action === 'install' && (r.changed || r.installed)) {
+          lines.push(`  钩子命令：${r.command}`, '  新开一个会话才生效；验证：fsj mem sub status --cwd <据点目录>');
+        }
+        return lines.join('\n');
+      });
+      return;
+    }
+
     if (action === 'run') {
       if (!dbPath) throw new Error('常驻后台必须指明记忆库：--svc <服务id>（读服务清单里的 sub.dbPath）或 --db <path>');
       const res = await runDaemon({ ...svcOpts, dbPath, logFile: svc?.service?.logFile, runtimeDir });
       return;
     }
 
-    throw new Error(`未知 sub 动词 "${action}"：支持 status | digest | ask | guard-test | run`);
+    throw new Error(`未知 sub 动词 "${action}"：支持 status | digest | ask | hook | guard-test | run`);
   }
 
   if (sub === 'sync-dify') {

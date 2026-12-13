@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { initSchema, openMemDb } from '../src/mem/schema.mjs';
 import { computeFieldHealth, recordReminder, recordReminderFeedback } from '../src/mem/governance.mjs';
 import { detectNewTask } from '../src/mem/task-gate.mjs';
+import { applyHook, HOOK_COMMAND, planHook } from '../src/mem/hook-install.mjs';
 import { runGuardSelfTest, classify } from '../src/mem/guard.mjs';
 import {
   DEFAULTS,
@@ -705,5 +706,71 @@ test('SUB-15 重复整理与建议过滤：强制重整会把同一来源没被�
     await ollama.close();
     fx.db.close();
     cleanupDir(fx.dir);
+  }
+});
+
+test('SUB-16 一键装钩子：装进指定据点的本地会话配置，重复跑不装两份，原文件先备份到据点外，文件坏了拒绝改，能卸干净', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fsj-sub-hook-'));
+  const outpost = join(dir, 'agent-outpost');
+  mkdirSync(join(outpost, '.claude'), { recursive: true });
+  const settingsPath = join(outpost, '.claude/settings.local.json');
+  const backupDir = join(dir, 'backups');
+  const run = (args) => spawnSync(process.execPath, [FSJ_BIN, 'mem', 'sub', 'hook', '--cwd', outpost, '--backup-dir', backupDir, ...args], { encoding: 'utf8', timeout: 30000 });
+  const read = () => readFileSync(settingsPath, 'utf8');
+  try {
+    // 据点里还没有这份配置：预演不动文件，真跑才新建
+    assert.equal(existsSync(settingsPath), false);
+    const dry = run(['--dry-run']);
+    assert.equal(dry.status, 0, dry.stderr);
+    assert.match(dry.stdout, /预演，没动文件/);
+    assert.equal(existsSync(settingsPath), false, '预演不许动文件');
+    const first = run([]);
+    assert.equal(first.status, 0, first.stderr);
+    assert.match(first.stdout, /已装上钩子/);
+    assert.match(first.stdout, /原本没有这个文件，新建/);
+    assert.match(HOOK_COMMAND, /bin\/fsj\.mjs mem sub ask$/);
+    const ours = { type: 'command', command: HOOK_COMMAND, timeout: 5 };
+    assert.deepEqual(JSON.parse(read()).hooks.UserPromptSubmit, [{ hooks: [ours] }]);
+
+    // 别人往这份配置里加了别的钩子和权限：再跑一遍不装第二份、不动别人的条目
+    const cfg = JSON.parse(read());
+    cfg.permissions = { allow: ['Bash(git status)'] };
+    cfg.hooks.UserPromptSubmit.push({ matcher: 'SessionStart', hooks: [{ type: 'command', command: 'echo hi' }] });
+    writeFileSync(settingsPath, `${JSON.stringify(cfg, null, 2)}\n`, 'utf8');
+    const beforeBytes = read();
+    assert.match(run([]).stdout, /已是装好的状态，没动/);
+    assert.equal(read(), beforeBytes);
+    assert.equal(existsSync(backupDir) ? readdirSync(backupDir).length : 0, 0, '没改动就不留备份');
+
+    // 卸载：只摘掉这一条，别人的原样留着，原文件先备份到据点外
+    const off = run(['--uninstall']);
+    assert.equal(off.status, 0, off.stderr);
+    assert.match(off.stdout, /已卸下钩子/);
+    const left = JSON.parse(read());
+    assert.deepEqual(left.hooks.UserPromptSubmit, [{ matcher: 'SessionStart', hooks: [{ type: 'command', command: 'echo hi' }] }]);
+    assert.deepEqual(left.permissions, { allow: ['Bash(git status)'] });
+    const backups = readdirSync(backupDir);
+    assert.equal(backups.length, 1);
+    assert.equal(readFileSync(join(backupDir, backups[0]), 'utf8'), beforeBytes, '备份就是改动前的原文件');
+    assert.match(run(['--uninstall', '--dry-run']).stdout, /已是没装的状态/);
+
+    // 卸到一条钩子都不剩：不留空的钩子节
+    delete left.hooks.UserPromptSubmit;
+    writeFileSync(settingsPath, JSON.stringify(left));
+    assert.equal(applyHook(planHook({ cwd: outpost, backupDir })).wrote, true);
+    assert.equal(JSON.parse(read()).hooks.UserPromptSubmit.length, 1);
+    run(['--uninstall']);
+    assert.equal('hooks' in JSON.parse(read()), false);
+
+    // 配置文件坏了：拒绝改，一个字节都不动
+    for (const bad of ['{ 不是 JSON', '[1,2]', '{"hooks": "x"}', '{"hooks": {"UserPromptSubmit": 5}}']) {
+      writeFileSync(settingsPath, bad);
+      const r = run([]);
+      assert.equal(r.status, 1, bad);
+      assert.match(r.stderr, /拒绝改动/);
+      assert.equal(read(), bad, `坏文件不许动：${bad}`);
+    }
+  } finally {
+    cleanupDir(dir);
   }
 });

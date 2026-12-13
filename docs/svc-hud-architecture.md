@@ -1,7 +1,7 @@
 ---
 user_rowid: a8515e76-7b02-4baf-bedd-3ff011b1a9e5
 ctime: 2026-12-13 22:45
-utime: 2026-12-14 00:34
+utime: 2026-12-14 00:43
 aliases:
   - FSJ 守护悬浮窗与本机潜意识闭环技术架构文档
   - 守护悬浮窗技术架构文档
@@ -65,7 +65,8 @@ aliases:
 | `D:\Item\fsj-cli\src\mem\task-gate.mjs` | 零模型消耗的本地「是否开新活」闸门与任务 ID 生成 |
 | `D:\Item\fsj-cli\src\mem\reminder.mjs` | 分词打分、历史有用/无关加权、24 小时同会话去重、脱敏过滤、递出文案拼装 |
 | `D:\Item\fsj-cli\src\mem\subconscious.mjs` | 工作区监听、防抖合并、显卡忙闲采样、Ollama 调用与显存卸载、心跳与自日志 |
-| `D:\Item\fsj-cli\src\mem\cli.mjs` | `fsj mem` 命令行入口（含 `sub status/digest/ask/guard-test/run` 与 `reminder list/feedback`） |
+| `D:\Item\fsj-cli\src\mem\hook-install.mjs` | 把「开新活时递提醒」的会话钩子装进指定据点的本地会话配置（预演、备份、幂等、可卸载） |
+| `D:\Item\fsj-cli\src\mem\cli.mjs` | `fsj mem` 命令行入口（含 `sub status/digest/ask/hook/guard-test/run` 与 `reminder list/feedback`） |
 
 ---
 
@@ -323,7 +324,7 @@ aliases:
 
 ## 9. 自动化测试与实机实测记录
 
-### 9.1 自动化测试套件（67 / 67 全过，2026-12-14 实跑）
+### 9.1 自动化测试套件（68 / 68 全过，2026-12-14 实跑）
 
 运行命令：
 
@@ -348,6 +349,7 @@ node --test --test-force-exit D:\Item\fsj-cli\tests\mem.test.mjs D:\Item\fsj-cli
 - `SUB-13` `services.json` 登记与绿/灰灯、日志路径探测
 - `SUB-14` CLI `status / ask（手动与钩子）/ guard-test` 端到端与零输出验证
 - `SUB-15` 强制重整归档同源未确认旧经验、过滤指向自身的无效建议、无目标禁止动作照拦
+- `SUB-16` 一键装钩子（预演不动文件、重复跑不装两份、原文件先备份、坏文件拒绝改、卸干净）
 
 ### 9.2 052 据点实机验证实测数（2026-12-13）
 
@@ -356,3 +358,31 @@ node --test --test-force-exit D:\Item\fsj-cli\tests\mem.test.mjs D:\Item\fsj-cli
 - **工作区零误改**：整理前后对 052 工作区 38 份活跃文档做全量路径与 SHA-256 快照比对（`C:\temp\fsj-logs\svc\ws-before.json` vs `ws-after.json`），变动 0、新增 0、删除 0；黄灯建议仅写入 `C:\temp\fsj-logs\svc\subconscious-drafts\052\subconscious-drafts-2026-12-13.md`。
 - **红灯硬拦截**：`fsj mem sub guard-test` 全部 22 项检查通过（约 60 ms）。
 - **实战分与反馈**：空库/未反馈阶段 `001 / 004 / 061` 均显示 `0 / 100`；052 经钩子入口模拟真实任务递出 5 条提醒并逐条回执（3 条有用、2 条无关、0 条避开返工，另 1 条手动测试提醒 `is_test=1` 不计入），实战总分从 `0` 升至 `11 / 100`，悬浮窗已实时同步显示。
+
+---
+
+## 10. 给别的据点接入本机潜意识（061 正式试点照此走）
+
+一条命令搞定据点里的全部改动，谁的据点谁跑（不破「不写别人工作区」的规矩）：
+
+```powershell
+fsj mem sub hook --cwd "D:\Item\fsj4\agents\108\061·linghushuang" --dry-run
+```
+
+```powershell
+fsj mem sub hook --cwd "D:\Item\fsj4\agents\108\061·linghushuang"
+```
+
+- **它做的事只有一件**：往该据点的 `.claude/settings.local.json` 加一条会话钩子（开新活时问潜意识有没有对得上的经验）。这个文件不进 git。
+- **记忆库不用单独建表**：潜意识相关的表在钩子或后台第一次用到时自动补齐。
+- **安全垫**：改之前把原文件备份到 `C:\temp\fsj-logs\svc\hook-backups\`；重复跑不会装两份；文件不是合法 JSON 时拒绝改。卸载加 `--uninstall`。
+- **生效时机**：新开一个会话才生效。
+
+据点侧装好后，由守护台账维护人（52）做剩下两步，都在 `D:\Item\fsj-cli\config\services.json` 里：
+
+1. 照 `subconscious-052` 加一条 `subconscious-061`（`sub.dbPath` 指向 061 据点的 `workspace/memory/memory.db`）。
+2. `fsj svc start subconscious-061`，再看 `fsj svc status` 亮绿灯、悬浮窗「进化」页选到 061 能看到她的数据。
+
+注意：服务条目一登记，自愈守护下一轮就会把后台拉起来、开始读她的工作区文档——所以必须等据点侧确认可以接入后再登记。
+
+代码：`src/mem/hook-install.mjs`；测试：`tests/subconscious.test.mjs` 的 `SUB-16`。
