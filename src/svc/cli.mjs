@@ -45,7 +45,7 @@ function fmtUptime(s) {
 }
 
 function lightIcon(light) {
-  return light === 'green' ? '🟢' : light === 'yellow' ? '🟡' : '🔴';
+  return light === 'green' ? '🟢' : light === 'yellow' ? '🟡' : light === 'gray' ? '⚪' : '🔴';
 }
 
 function printUsage() {
@@ -83,12 +83,14 @@ export async function run(rawArgs, { json = false } = {}) {
     const res = await getAllStatus({ configPath });
     emit(res, (r) => {
       const s = r.summary;
+      const optPart = s.optional_off ? `｜按需未启 ${s.optional_off}` : '';
       const lines = [
-        `【fsj svc status】总览 ${lightIcon(s.overall)} 正常 ${s.healthy}/${s.total}｜告警 ${s.warning}｜停止 ${s.down}｜A2A 今日唤醒 ${s.a2a_wake_text}`,
+        `【fsj svc status】总览 ${lightIcon(s.overall)} 正常 ${s.healthy}/${s.total}｜告警 ${s.warning}｜停止 ${s.down}${optPart}｜A2A 今日唤醒 ${s.a2a_wake_text}`,
       ];
       for (const it of r.services) {
+        const ep = it.port ? ':' + it.port : (it.kind === 'process_service' ? 'PROC' : 'SSE');
         lines.push(
-          `${lightIcon(it.light)} ${it.id.padEnd(11)} ${it.label}｜${it.port ? ':' + it.port : 'SSE'}｜PID ${it.pid || '-'}｜时长 ${fmtUptime(it.uptime_s)}｜${it.detail}`
+          `${lightIcon(it.light)} ${it.id.padEnd(17)} ${it.label}｜${ep}｜PID ${it.pid || '-'}｜时长 ${fmtUptime(it.uptime_s)}｜${it.detail}`
         );
       }
       return lines.join('\n');

@@ -193,13 +193,25 @@ export function startSvcApiServer({ configPath = null, port = null } = {}) {
   function getMemAgentsList() {
     const curCfg = loadServicesConfig(configPath);
     const list = Array.isArray(curCfg.memAgents) ? curCfg.memAgents : [];
-    return list.map((a) => ({
-      id: String(a.id),
-      label: String(a.label || a.id),
-      role: String(a.role || ''),
-      db_path: resolve(a.dbPath),
-      exists: existsSync(resolve(a.dbPath)),
-    }));
+    return list.map((a) => {
+      const avatarRel = a.avatar ? String(a.avatar) : `assets/avatars/${a.id}.png`;
+      const avatarPath = resolve(FSJ_CLI_ROOT, avatarRel);
+      const capabilities = Array.isArray(a.capabilities)
+        ? a.capabilities.map((x) => String(x)).filter(Boolean)
+        : [];
+      return {
+        id: String(a.id),
+        label: String(a.label || a.id),
+        role: String(a.role || ''),
+        capabilities,
+        boundary: String(a.boundary || ''),
+        avatar_path: avatarPath,
+        avatar_exists: existsSync(avatarPath),
+        avatar_url: `/api/avatars/${encodeURIComponent(String(a.id))}.png`,
+        db_path: resolve(a.dbPath),
+        exists: existsSync(resolve(a.dbPath)),
+      };
+    });
   }
 
   function getMemOverviewCached(agentKey, { force = false } = {}) {
@@ -210,9 +222,26 @@ export function startSvcApiServer({ configPath = null, port = null } = {}) {
     }
     const cached = memOverviewCache.get(target.id);
     if (!force && cached && Date.now() - cached.ts < 5000) {
-      return cached.data;
+      return {
+        ...cached.data,
+        role: target.role,
+        capabilities: target.capabilities,
+        boundary: target.boundary,
+        avatar_path: target.avatar_path,
+        avatar_exists: target.avatar_exists,
+        avatar_url: target.avatar_url,
+      };
     }
-    const data = readAgentMemOverview({ id: target.id, label: target.label, dbPath: target.db_path });
+    const raw = readAgentMemOverview({ id: target.id, label: target.label, dbPath: target.db_path });
+    const data = {
+      ...raw,
+      role: target.role,
+      capabilities: target.capabilities,
+      boundary: target.boundary,
+      avatar_path: target.avatar_path,
+      avatar_exists: target.avatar_exists,
+      avatar_url: target.avatar_url,
+    };
     memOverviewCache.set(target.id, { data, ts: Date.now() });
     return data;
   }
@@ -274,6 +303,22 @@ export function startSvcApiServer({ configPath = null, port = null } = {}) {
         const force = url.searchParams.get('fresh') === '1';
         const data = getMemOverviewCached(agentKey, { force });
         sendJson(res, data.ok ? 200 : 404, data);
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname.startsWith('/api/avatars/')) {
+        const fname = url.pathname.slice('/api/avatars/'.length);
+        if (!/^[a-zA-Z0-9_-]+\.png$/.test(fname)) {
+          sendJson(res, 400, { ok: false, error: 'invalid avatar name' });
+          return;
+        }
+        const fp = resolve(FSJ_CLI_ROOT, 'assets/avatars', fname);
+        if (!existsSync(fp)) {
+          sendJson(res, 404, { ok: false, error: 'avatar not found' });
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-cache' });
+        res.end(readFileSync(fp));
         return;
       }
 

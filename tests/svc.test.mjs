@@ -203,3 +203,81 @@ test('SVC-5: /api/mem/agents & /api/mem/overview return read-only SQLite evoluti
     cleanupDir(dir);
   }
 });
+
+test('SVC-6: process_service probe, optional gray light does not trigger red overall, watchdog skips autoRestart=false', async () => {
+  const { dir, cfgPath } = makeSvcFixture();
+  try {
+    const rawCfg = JSON.parse(await import('node:fs').then((m) => m.readFileSync(cfgPath, 'utf8')));
+    rawCfg.services.push(
+      { id: 'ego-browser', label: 'Ego 浏览器', shortLabel: 'EGO', kind: 'process_service', port: null, processName: 'ego.exe', cmdMatch: 'startup-ego-browser-service', autoRestart: false, optional: false },
+      { id: 'world-tree-editor', label: '世界树编辑器', shortLabel: 'TREE', kind: 'tcp_service', port: 8330, autoRestart: false, optional: true }
+    );
+    writeFileSync(cfgPath, JSON.stringify(rawCfg, null, 2), 'utf8');
+
+    const mockPorts = async (port) => port !== 8330; // 核心端口全通，按需 8330 未开
+    const mockInspect = () => ({
+      byPort: { '3000': 1001, '8790': 1002, '9222': 1003 },
+      byProcess: { 'ego-browser': 2001 },
+      byPid: { '1001': { uptime_s: 10 }, '2001': { uptime_s: 500 }, [String(process.pid)]: { uptime_s: 60 } },
+    });
+
+    const st = await getAllStatus({ configPath: cfgPath, probePortFn: mockPorts, inspectPidsFn: mockInspect });
+    assert.equal(st.summary.overall, 'green', '按需服务未启不应将总览标红');
+    assert.equal(st.summary.down, 0);
+    assert.equal(st.summary.optional_off, 1);
+    assert.equal(st.services.find((x) => x.id === 'ego-browser').light, 'green');
+    assert.equal(st.services.find((x) => x.id === 'ego-browser').pid, 2001);
+    assert.equal(st.services.find((x) => x.id === 'world-tree-editor').light, 'gray');
+
+    // watchdog 绝不拉起 autoRestart=false 的按需或 GUI 服务
+    const started = [];
+    const w = await runWatchdog({
+      configPath: cfgPath,
+      getStatusFn: async () => st,
+      startFn: async (id) => { started.push(id); return { ok: true, id }; },
+    });
+    assert.deepEqual(started, []);
+    assert.equal(w.actions.find((a) => a.id === 'world-tree-editor').action, 'skip_auto_restart_disabled');
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test('SVC-7: /api/mem/agents & /api/mem/overview expose config-driven capabilities, boundary, and avatar metadata', async () => {
+  const { initSchema, openMemDb } = await import('../src/mem/schema.mjs');
+  const { dir, cfgPath } = makeSvcFixture();
+  const memDb = join(dir, 'agent-052.db');
+  const db = openMemDb(memDb);
+  initSchema(db, { agentId: '052', rootDir: dir });
+  db.close();
+
+  const rawCfg = JSON.parse(await import('node:fs').then((m) => m.readFileSync(cfgPath, 'utf8')));
+  rawCfg.memAgents = [
+    {
+      id: '052',
+      label: '052 慕容风',
+      role: '技术总监',
+      dbPath: memDb,
+      avatar: 'assets/avatars/052.png',
+      capabilities: ['全栈工程', '系统守护', 'CLI基建'],
+      boundary: '主理技术与守护基建，不越界定案',
+    },
+  ];
+  writeFileSync(cfgPath, JSON.stringify(rawCfg, null, 2), 'utf8');
+
+  const { server, url } = await startSvcApiServer({ configPath: cfgPath, port: 0 });
+  try {
+    const rAgents = await (await fetch(`${url}/api/mem/agents`)).json();
+    assert.deepEqual(rAgents.agents[0].capabilities, ['全栈工程', '系统守护', 'CLI基建']);
+    assert.equal(rAgents.agents[0].boundary, '主理技术与守护基建，不越界定案');
+    assert.match(rAgents.agents[0].avatar_path, /052\.png$/);
+
+    const rOv = await (await fetch(`${url}/api/mem/overview?agent=052`)).json();
+    assert.equal(rOv.ok, true);
+    assert.deepEqual(rOv.capabilities, ['全栈工程', '系统守护', 'CLI基建']);
+    assert.equal(rOv.boundary, '主理技术与守护基建，不越界定案');
+  } finally {
+    await new Promise((ok) => server.close(ok));
+    cleanupDir(dir);
+  }
+});

@@ -61,17 +61,37 @@ function readPidFile(pidFile) {
   } catch { return null; }
 }
 
-// 单次轻量 PowerShell 异步批量查监听端口 PID 与进程启动时间（非阻塞，不卡死 HTTP API 事件循环）
-export function batchInspectWindowsPids({ ports = [], pids = [] } = {}) {
-  const result = { byPort: {}, byPid: {} };
+// 单次轻量 PowerShell 异步批量查监听端口 PID、无端口常驻进程与进程启动时间（非阻塞，不卡死 HTTP API 事件循环）
+export function batchInspectWindowsPids({ ports = [], pids = [], processProbes = [] } = {}) {
+  const result = { byPort: {}, byPid: {}, byProcess: {} };
   if (process.platform !== 'win32') return Promise.resolve(result);
   const cleanPorts = [...new Set(ports.filter((p) => Number.isInteger(p) && p > 0))];
   const cleanPids = [...new Set(pids.filter((p) => Number.isInteger(p) && p > 0))];
-  if (!cleanPorts.length && !cleanPids.length) return Promise.resolve(result);
+  const cleanProbes = (processProbes || []).filter((p) => p && p.id && p.processName);
+  if (!cleanPorts.length && !cleanPids.length && !cleanProbes.length) return Promise.resolve(result);
+
+  const probeBlock = cleanProbes.length
+    ? cleanProbes
+        .map((pr) => {
+          const safeId = String(pr.id).replace(/'/g, "''");
+          const safeName = String(pr.processName).replace(/'/g, "''");
+          const safeMatch = String(pr.cmdMatch || '').replace(/'/g, "''");
+          return `
+$matched = Get-CimInstance Win32_Process -Filter "Name='${safeName}'" | Where-Object {
+  (-not $_.CommandLine -or $_.CommandLine -notlike '*--type=*') ${safeMatch ? `-and $_.CommandLine -like '*${safeMatch}*'` : ''}
+} | Select-Object -First 1
+if ($matched) {
+  $procProbeMap['${safeId}'] = [int]$matched.ProcessId
+  [void]$pidSet.Add([int]$matched.ProcessId)
+}`;
+        })
+        .join('\n')
+    : '';
 
   const psScript = `
 $ErrorActionPreference = 'SilentlyContinue'
 $portMap = @{}
+$procProbeMap = @{}
 $pidSet = New-Object System.Collections.Generic.HashSet[int]
 ${cleanPids.length ? `${cleanPids.join(',')} | ForEach-Object { [void]$pidSet.Add([int]$_) }` : ''}
 ${cleanPorts.length ? `
@@ -83,6 +103,7 @@ foreach ($c in $conns) {
   }
 }
 ` : ''}
+${probeBlock}
 $procMap = @{}
 foreach ($p in $pidSet) {
   $pr = Get-Process -Id $p
@@ -92,7 +113,7 @@ foreach ($p in $pidSet) {
     $procMap[[string]$p] = @{ pid = [int]$p; name = $pr.ProcessName; uptime_s = $st; mem_mb = [Math]::Round($pr.WorkingSet64 / 1MB, 1) }
   }
 }
-@{ byPort = $portMap; byPid = $procMap } | ConvertTo-Json -Depth 4 -Compress
+@{ byPort = $portMap; byPid = $procMap; byProcess = $procProbeMap } | ConvertTo-Json -Depth 4 -Compress
 `;
   return new Promise((ok) => {
     execFile(
@@ -103,7 +124,11 @@ foreach ($p in $pidSet) {
         if (!err && stdout) {
           try {
             const parsed = JSON.parse(stdout.trim());
-            ok({ byPort: parsed.byPort || {}, byPid: parsed.byPid || {} });
+            ok({
+              byPort: parsed.byPort || {},
+              byPid: parsed.byPid || {},
+              byProcess: parsed.byProcess || {},
+            });
             return;
           } catch {}
         }
@@ -202,10 +227,13 @@ export async function getAllStatus({ configPath = null, probePortFn = tcpProbe, 
   const cfg = loadServicesConfig(configPath);
   const ports = cfg.services.map((s) => s.port).filter(Boolean);
   const filePids = cfg.services.map((s) => readPidFile(s.pidFile)).filter(Boolean);
+  const processProbes = cfg.services
+    .filter((s) => s.kind === 'process_service' && s.processName)
+    .map((s) => ({ id: s.id, processName: s.processName, cmdMatch: s.cmdMatch || '' }));
 
   // 先完成极速非阻塞 TCP 探活（~3ms），再批量查进程 PID/时长，避免同步子进程阻塞事件循环导致探活误超时
   const portStates = await Promise.all(cfg.services.map(async (s) => (s.port ? await probePortFn(s.port) : null)));
-  const pidMeta = await Promise.resolve(inspectPidsFn({ ports, pids: filePids }));
+  const pidMeta = await Promise.resolve(inspectPidsFn({ ports, pids: filePids, processProbes }));
 
   const items = [];
   let a2aSummary = { llm_calls: 0, max_daily_calls: 30, broken_count: 0, daily_exhausted: false };
@@ -213,9 +241,10 @@ export async function getAllStatus({ configPath = null, probePortFn = tcpProbe, 
   for (let i = 0; i < cfg.services.length; i++) {
     const s = cfg.services[i];
     const manualStop = isManuallyStopped(cfg.runtimeDir, s.id);
+    const optional = Boolean(s.optional);
     let running = false;
     let pid = null;
-    let light = 'red'; // green | yellow | red
+    let light = optional ? 'gray' : 'red'; // green | yellow | red | gray
     let detail = '';
     let extra = null;
 
@@ -227,7 +256,7 @@ export async function getAllStatus({ configPath = null, probePortFn = tcpProbe, 
       a2aSummary = m;
       extra = m;
       if (!running) {
-        light = 'red';
+        light = optional ? 'gray' : 'red';
         detail = manualStop ? '已手动停止' : '桥进程未运行';
       } else if (m.broken_count > 0 || m.daily_exhausted) {
         light = 'yellow';
@@ -238,11 +267,21 @@ export async function getAllStatus({ configPath = null, probePortFn = tcpProbe, 
         light = 'green';
         detail = `SSE 在线 · 唤醒 ${m.llm_calls}/${m.max_daily_calls}`;
       }
+    } else if (s.kind === 'process_service') {
+      const matchedPid = pidMeta.byProcess?.[s.id] || null;
+      running = Boolean(matchedPid);
+      pid = running ? Number(matchedPid) : null;
+      light = running ? 'green' : (optional ? 'gray' : 'red');
+      detail = running
+        ? '常驻进程在线'
+        : (optional ? (manualStop ? '按需 · 已停止' : '按需 · 未启动') : (manualStop ? '已手动停止' : '进程未运行'));
     } else {
       running = Boolean(portStates[i]);
       pid = running ? (pidMeta.byPort?.[String(s.port)] || null) : null;
-      light = running ? 'green' : 'red';
-      detail = running ? `端口 :${s.port} 在线` : (manualStop ? '已手动停止' : `端口 :${s.port} 未监听`);
+      light = running ? 'green' : (optional ? 'gray' : 'red');
+      detail = running
+        ? `端口 :${s.port} 在线`
+        : (optional ? (manualStop ? '按需 · 已停止' : '按需 · 未启动') : (manualStop ? '已手动停止' : `端口 :${s.port} 未监听`));
     }
 
     const pInfo = pid ? (pidMeta.byPid?.[String(pid)] || null) : null;
@@ -254,6 +293,7 @@ export async function getAllStatus({ configPath = null, probePortFn = tcpProbe, 
       port: s.port,
       running,
       light,
+      optional,
       manual_stopped: manualStop,
       auto_restart: Boolean(s.autoRestart),
       pid,
@@ -265,17 +305,23 @@ export async function getAllStatus({ configPath = null, probePortFn = tcpProbe, 
     });
   }
 
+  const requiredItems = items.filter((x) => !x.optional);
   const healthyCount = items.filter((x) => x.light === 'green').length;
+  const requiredHealthyCount = requiredItems.filter((x) => x.light === 'green').length;
   const warnCount = items.filter((x) => x.light === 'yellow').length;
-  const downCount = items.filter((x) => x.light === 'red').length;
+  const downCount = requiredItems.filter((x) => x.light === 'red').length;
+  const optionalOffCount = items.filter((x) => x.light === 'gray').length;
 
   return {
     ts: nowIso8(),
     summary: {
       total: items.length,
+      required_total: requiredItems.length,
       healthy: healthyCount,
+      required_healthy: requiredHealthyCount,
       warning: warnCount,
       down: downCount,
+      optional_off: optionalOffCount,
       overall: downCount > 0 ? 'red' : warnCount > 0 ? 'yellow' : 'green',
       a2a_wake_text: `${a2aSummary.llm_calls}/${a2aSummary.max_daily_calls}`,
       a2a_broken_count: a2aSummary.broken_count,
@@ -318,27 +364,36 @@ export async function startService(svcId, { configPath = null, waitMs = 6000 } =
       ];
       if (s.memDb && existsSync(s.memDb)) args.push('--mem-db', s.memDb);
       execFileSync(process.execPath, args, { encoding: 'utf8', timeout: 15000, windowsHide: true });
-    } else if (s.kind === 'chrome_cdp') {
+    } else if (s.kind === 'chrome_cdp' || s.kind === 'process_service') {
       if (s.logFile) {
         mkdirSync(dirname(s.logFile), { recursive: true });
-        appendFileSync(s.logFile, `[${nowIso8()}] fsj svc start chrome-cdp\n`, 'utf8');
+        appendFileSync(s.logFile, `[${nowIso8()}] fsj svc start ${s.id}\n`, 'utf8');
       }
       const child = spawn(s.startCmd, s.startArgs || [], {
         cwd: s.cwd || undefined,
         detached: true,
         stdio: 'ignore',
-        windowsHide: false,
+        windowsHide: s.windowsHide === true,
       });
       child.unref();
     } else {
-      if (s.logFile) mkdirSync(dirname(s.logFile), { recursive: true });
+      let stdio = 'ignore';
+      let fd = null;
+      if (s.logFile) {
+        mkdirSync(dirname(s.logFile), { recursive: true });
+        if (s.redirectLog) {
+          fd = openSync(s.logFile, 'a');
+          stdio = ['ignore', fd, fd];
+        }
+      }
       const child = spawn(s.startCmd, s.startArgs || [], {
         cwd: s.cwd || undefined,
         detached: true,
-        stdio: 'ignore',
+        stdio,
         windowsHide: true,
       });
       child.unref();
+      if (fd !== null) closeSync(fd);
     }
 
     // 等待探活确认就绪
@@ -383,8 +438,23 @@ export async function stopService(svcId, { configPath = null, manual = true } = 
     return { ok: true, id: s.id, action: 'stop', manual_stopped: manual };
   }
 
-  // tcp_service (dac-web / dac-api): 查监听端口 PID 并连同 cmd 树一起停掉
-  const meta = batchInspectWindowsPids({ ports: [s.port] });
+  if (s.kind === 'process_service') {
+    const meta = await batchInspectWindowsPids({
+      processProbes: [{ id: s.id, processName: s.processName, cmdMatch: s.cmdMatch || '' }],
+    });
+    const pid = meta.byProcess?.[s.id];
+    if (pid && process.platform === 'win32') {
+      try { execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { timeout: 8000, windowsHide: true }); } catch {}
+    }
+    if (s.logFile) {
+      mkdirSync(dirname(s.logFile), { recursive: true });
+      appendFileSync(s.logFile, `[${nowIso8()}] fsj svc stop ${s.id} pid=${pid || '-'}\n`, 'utf8');
+    }
+    return { ok: true, id: s.id, action: 'stop', stopped_pid: pid || null, manual_stopped: manual };
+  }
+
+  // tcp_service (dac-web / dac-api / world-tree-editor): 查监听端口 PID 并连同进程树一起停掉
+  const meta = await batchInspectWindowsPids({ ports: [s.port] });
   const pid = meta.byPort?.[String(s.port)];
   if (pid && process.platform === 'win32') {
     try { execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { timeout: 8000, windowsHide: true }); } catch {}
@@ -443,7 +513,7 @@ export async function runWatchdog({
         continue;
       }
       if (!svc.auto_restart) {
-        actions.push({ id: svc.id, state: 'red', action: 'skip_auto_restart_disabled' });
+        actions.push({ id: svc.id, state: svc.light, action: 'skip_auto_restart_disabled' });
         continue;
       }
       if (svc.manual_stopped) {

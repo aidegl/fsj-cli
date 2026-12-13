@@ -1,13 +1,15 @@
 ﻿param(
   [string]$ApiUrl = "http://127.0.0.1:8799",
   [string]$ThemePath = "D:\Item\fsj-cli\config\svc-ui-theme.json",
+  [string]$PrefsPath = "C:\temp\fsj-logs\svc\hud-prefs.json",
+  [string]$FontSize = "",
   [string]$CaptureCollapsed = "",
   [string]$CaptureExpanded = "",
   [string]$CaptureAlertLog = "",
   [string]$CaptureEvoMain = "",
   [string]$CaptureEvoSchema = "",
   [string]$CaptureEvoCausal = "",
-  [string]$DefaultEvoAgent = "061"
+  [string]$DefaultEvoAgent = ""
 )
 
 $ErrorActionPreference = "SilentlyContinue"
@@ -157,7 +159,7 @@ if (-not $isCapture) {
   if (-not $createdNew) { exit 0 }
 }
 
-# 061 令狐霜 v2「东方克制暗色微磨砂」守护 + 进化观测双模 1:1 默认令牌
+# 061 令狐霜 v2/v3「东方克制暗色微磨砂」守护 + 进化观测双模令牌
 $theme = @{
   colors = @{
     capsuleBg           = "#EB151922"
@@ -212,14 +214,16 @@ $theme = @{
     badgeRefutedBorder  = "#9ECF5B4E"
     badgeVerifiedBg     = "#293FA88E"
     badgeVerifiedBorder = "#9E3FA88E"
+    capTagBg            = "#1AC49776"
+    capTagBorder        = "#4DC49776"
   }
   metrics = @{
-    capsuleWidth       = 188
+    capsuleWidth       = 204
     capsuleHeight      = 36
     capsuleRadius      = 18
     dotSize            = 8
     evoDotSize         = 5
-    panelWidth         = 388
+    panelWidth         = 396
     panelRadius        = 14
     cardHeight         = 60
     cardRadius         = 10
@@ -244,6 +248,55 @@ if (Test-Path $ThemePath) {
   } catch {}
 }
 
+# 四档字号配置（v3 默认 M 档，直接比原 v2 放大一档；所有宽/行高/头像联动防截字）
+$script:fontOrder = @("S", "M", "L", "XL")
+$script:fontPresets = @{
+  "S"  = @{ key = "S";  label = "紧凑 S";  short = "字S";  scale = 1.00; panelW = 424; capW = 198; capH = 36; cardH = 60; kpiH = 70; drawerH = 238; btnH = 26; tabH = 23; avatarSm = 20; avatarLg = 44; schemaC0 = 184; schemaC1 = 78; footH = 40 }
+  "M"  = @{ key = "M";  label = "标准 M";  short = "字M";  scale = 1.16; panelW = 480; capW = 218; capH = 40; cardH = 68; kpiH = 80; drawerH = 272; btnH = 30; tabH = 26; avatarSm = 22; avatarLg = 50; schemaC0 = 216; schemaC1 = 88; footH = 44 }
+  "L"  = @{ key = "L";  label = "大号 L";  short = "字L";  scale = 1.32; panelW = 536; capW = 242; capH = 44; cardH = 76; kpiH = 90; drawerH = 306; btnH = 33; tabH = 29; avatarSm = 25; avatarLg = 56; schemaC0 = 246; schemaC1 = 98; footH = 48 }
+  "XL" = @{ key = "XL"; label = "超大 XL"; short = "字XL"; scale = 1.48; panelW = 592; capW = 266; capH = 48; cardH = 84; kpiH = 100; drawerH = 338; btnH = 36; tabH = 32; avatarSm = 28; avatarLg = 62; schemaC0 = 274; schemaC1 = 108; footH = 52 }
+}
+
+function Load-HudPrefs {
+  $res = @{ fontSize = "M"; activeMode = "guard"; selectedEvoAgent = "061" }
+  if ($PrefsPath -and (Test-Path $PrefsPath)) {
+    try {
+      $j = Get-Content -Path $PrefsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+      if ($j.fontSize -and $script:fontPresets.ContainsKey([string]$j.fontSize)) { $res.fontSize = [string]$j.fontSize }
+      if ($j.activeMode -in @("guard", "evo")) { $res.activeMode = [string]$j.activeMode }
+      if ($j.selectedEvoAgent) { $res.selectedEvoAgent = [string]$j.selectedEvoAgent }
+    } catch {}
+  }
+  return $res
+}
+
+$script:prefs = Load-HudPrefs
+$script:fontSizeKey = if ($FontSize -and $script:fontPresets.ContainsKey($FontSize.ToUpper())) { $FontSize.ToUpper() } else { [string]$script:prefs.fontSize }
+$script:activeMode  = [string]$script:prefs.activeMode
+$script:selectedEvoAgent = if ($DefaultEvoAgent -ne "") { $DefaultEvoAgent } else { [string]$script:prefs.selectedEvoAgent }
+
+function Save-HudPrefs {
+  if ($isCapture -or -not $PrefsPath) { return }
+  try {
+    $dir = Split-Path -Parent $PrefsPath
+    if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    $obj = [ordered]@{
+      fontSize         = $script:fontSizeKey
+      activeMode       = $script:activeMode
+      selectedEvoAgent = $script:selectedEvoAgent
+      updatedAt        = (Get-Date).ToString("yyyy-MM-ddTHH:mm:sszzz")
+    }
+    $json = ($obj | ConvertTo-Json -Depth 3)
+    [System.IO.File]::WriteAllText($PrefsPath, $json, (New-Object System.Text.UTF8Encoding($false)))
+  } catch {}
+}
+
+function Get-CurPreset { return $script:fontPresets[$script:fontSizeKey] }
+function Fs([double]$base) {
+  $p = Get-CurPreset
+  return [Math]::Round($base * [double]$p.scale, 1)
+}
+
 $bc = New-Object System.Windows.Media.BrushConverter
 function Brush([string]$hex) { return $bc.ConvertFromString($hex) }
 function LightCoreBrush([string]$light) {
@@ -264,13 +317,90 @@ function LightGlowBrush([string]$light) {
 }
 function ShortDisplayName($svc) {
   switch ([string]$svc.id) {
-    "a2a-bridge" { return "A2A 事件桥" }
-    "dac-web"    { return "社区网页" }
-    "dac-api"    { return "社区接口" }
-    "chrome-cdp" { return "ChatGPT" }
-    default      { return [string]$svc.label }
+    "a2a-bridge"        { return "A2A 事件桥" }
+    "dac-web"           { return "社区网页" }
+    "dac-api"           { return "社区接口" }
+    "chrome-cdp"        { return "ChatGPT" }
+    "ego-browser"       { return "Ego 浏览器" }
+    "world-tree-editor" { return "世界树编辑器" }
+    default             { return [string]$svc.label }
   }
 }
+
+$script:avatarBitmapCache = @{}
+function Get-AvatarBitmap([string]$filePath) {
+  if (-not $filePath -or -not (Test-Path $filePath)) { return $null }
+  try {
+    $fi = Get-Item -LiteralPath $filePath -ErrorAction Stop
+    $cacheKey = "$($filePath)|$($fi.LastWriteTimeUtc.Ticks)|$($fi.Length)"
+    if ($script:avatarBitmapCache.ContainsKey($cacheKey)) {
+      return $script:avatarBitmapCache[$cacheKey]
+    }
+    $bmp = New-Object System.Windows.Media.Imaging.BitmapImage
+    $bmp.BeginInit()
+    $bmp.CacheOption = [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad
+    $bmp.CreateOptions = [System.Windows.Media.Imaging.BitmapCreateOptions]::IgnoreImageCache
+    $bmp.UriSource = New-Object System.Uri($filePath, [System.UriKind]::Absolute)
+    $bmp.EndInit()
+    $bmp.Freeze()
+    $script:avatarBitmapCache[$cacheKey] = $bmp
+    return $bmp
+  } catch { return $null }
+}
+
+function Get-AgentGlyph([string]$agentId, [string]$label) {
+  if ($label) {
+    $parts = ($label.Trim() -split '\s+')
+    if ($parts.Count -ge 2 -and $parts[1].Length -ge 1) { return $parts[1].Substring(0, 1) }
+    if ($label.Length -ge 1) { return $label.Substring(0, 1) }
+  }
+  return $(if ($agentId) { $agentId } else { "?" })
+}
+
+# 严格遵循人物圆窗铁律：纯圆形 Ellipse + UniformToFill（零方形裁切），无图时用暗金圆形印章回退
+function New-CircularAvatar([string]$avatarPath, [string]$agentId, [string]$label, [double]$size, [bool]$highlighted) {
+  $grid = New-Object System.Windows.Controls.Grid
+  $grid.Width = $size
+  $grid.Height = $size
+  $grid.VerticalAlignment = "Center"
+  $grid.HorizontalAlignment = "Center"
+
+  $bmp = Get-AvatarBitmap $avatarPath
+  if ($null -ne $bmp) {
+    $circle = New-Object System.Windows.Shapes.Ellipse
+    $circle.Width = $size
+    $circle.Height = $size
+    $ib = New-Object System.Windows.Media.ImageBrush($bmp)
+    $ib.Stretch = [System.Windows.Media.Stretch]::UniformToFill
+    $ib.AlignmentX = [System.Windows.Media.AlignmentX]::Center
+    $ib.AlignmentY = [System.Windows.Media.AlignmentY]::Center
+    [System.Windows.Media.RenderOptions]::SetBitmapScalingMode($circle, [System.Windows.Media.BitmapScalingMode]::HighQuality)
+    $circle.Fill = $ib
+    $circle.Stroke = if ($highlighted) { Brush $theme.colors.pillSelectedBorder } else { Brush "#38F4EFE4" }
+    $circle.StrokeThickness = if ($highlighted) { 1.5 } else { 1.0 }
+    [void]$grid.Children.Add($circle)
+  } else {
+    $bg = New-Object System.Windows.Shapes.Ellipse
+    $bg.Width = $size
+    $bg.Height = $size
+    $bg.Fill = if ($highlighted) { Brush "#2BC49776" } else { Brush "#16F4EFE4" }
+    $bg.Stroke = if ($highlighted) { Brush $theme.colors.pillSelectedBorder } else { Brush "#33F4EFE4" }
+    $bg.StrokeThickness = if ($highlighted) { 1.5 } else { 1.0 }
+    [void]$grid.Children.Add($bg)
+
+    $tb = New-Object System.Windows.Controls.TextBlock
+    $tb.Text = Get-AgentGlyph $agentId $label
+    $tb.Foreground = if ($highlighted) { Brush $theme.colors.accentGold } else { Brush $theme.colors.textSecondary }
+    $tb.FontFamily = $theme.metrics.serifFamily
+    $tb.FontSize = [Math]::Max(9.5, [Math]::Round($size * 0.44, 1))
+    $tb.FontWeight = "SemiBold"
+    $tb.HorizontalAlignment = "Center"
+    $tb.VerticalAlignment = "Center"
+    [void]$grid.Children.Add($tb)
+  }
+  return $grid
+}
+
 function Start-HaloAnimation([System.Windows.Shapes.Ellipse]$halo, [string]$light) {
   $halo.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $null)
   if ($light -eq "yellow") {
@@ -320,9 +450,9 @@ $xaml = @"
       <Setter Property="Foreground" Value="$($theme.colors.textSecondary)"/>
       <Setter Property="BorderBrush" Value="$($theme.colors.rowBorder)"/>
       <Setter Property="BorderThickness" Value="1"/>
-      <Setter Property="Height" Value="26"/>
+      <Setter Property="Height" Value="28"/>
       <Setter Property="Padding" Value="10,0"/>
-      <Setter Property="FontSize" Value="11.5"/>
+      <Setter Property="FontSize" Value="12.5"/>
       <Setter Property="FontFamily" Value="$($theme.metrics.fontFamily)"/>
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template">
@@ -452,9 +582,9 @@ $xaml = @"
       <Setter Property="Foreground" Value="$($theme.colors.textSecondary)"/>
       <Setter Property="BorderBrush" Value="Transparent"/>
       <Setter Property="BorderThickness" Value="1"/>
-      <Setter Property="Height" Value="22"/>
+      <Setter Property="Height" Value="25"/>
       <Setter Property="Padding" Value="10,0"/>
-      <Setter Property="FontSize" Value="11.5"/>
+      <Setter Property="FontSize" Value="12.5"/>
       <Setter Property="FontWeight" Value="SemiBold"/>
       <Setter Property="FontFamily" Value="$($theme.metrics.fontFamily)"/>
       <Setter Property="Cursor" Value="Hand"/>
@@ -474,7 +604,7 @@ $xaml = @"
       <Setter Property="BorderBrush" Value="Transparent"/>
       <Setter Property="BorderThickness" Value="0,0,0,2"/>
       <Setter Property="Padding" Value="2,2,2,5"/>
-      <Setter Property="FontSize" Value="11.5"/>
+      <Setter Property="FontSize" Value="12.5"/>
       <Setter Property="FontWeight" Value="SemiBold"/>
       <Setter Property="FontFamily" Value="$($theme.metrics.fontFamily)"/>
       <Setter Property="Cursor" Value="Hand"/>
@@ -516,8 +646,8 @@ $xaml = @"
       <Setter Property="Background" Value="Transparent"/>
       <Setter Property="Foreground" Value="$($theme.colors.textMuted)"/>
       <Setter Property="BorderThickness" Value="0"/>
-      <Setter Property="Padding" Value="4,1"/>
-      <Setter Property="FontSize" Value="11"/>
+      <Setter Property="Padding" Value="5,1"/>
+      <Setter Property="FontSize" Value="12"/>
       <Setter Property="FontFamily" Value="$($theme.metrics.fontFamily)"/>
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template">
@@ -538,15 +668,15 @@ $xaml = @"
   </Window.Resources>
 
   <Grid Margin="14">
-    <!-- 01. 收起态桌面贴边小胶囊（188 × 36px · r=18，零增宽，含暖麦金进化呼吸点） -->
+    <!-- 01. 收起态桌面贴边小胶囊（随字号档自适应，含 5 颗核心常驻灯点＋暖麦金进化呼吸点） -->
     <Border x:Name="CapsuleBorder"
-            Width="$($theme.metrics.capsuleWidth)"
-            Height="$($theme.metrics.capsuleHeight)"
+            Width="230"
+            Height="40"
             Background="$($theme.colors.capsuleBg)"
             BorderBrush="$($theme.colors.capsuleBorder)"
             BorderThickness="1"
-            CornerRadius="$($theme.metrics.capsuleRadius)"
-            Padding="11,0,9,0"
+            CornerRadius="20"
+            Padding="11,0,10,0"
             Cursor="Hand"
             CacheMode="BitmapCache">
       <Border.Effect>
@@ -554,40 +684,25 @@ $xaml = @"
       </Border.Effect>
       <DockPanel LastChildFill="True" VerticalAlignment="Center">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center" DockPanel.Dock="Left">
-          <Grid Width="15" Height="15" Margin="0,0,1,0" ToolTip="A2A 事件桥">
-            <Ellipse x:Name="Halo0" Width="15" Height="15" Fill="$($theme.colors.lightGreenGlow)"/>
-            <Ellipse x:Name="Dot0" Width="7" Height="7" Fill="$($theme.colors.lightGray)"/>
-          </Grid>
-          <Grid Width="15" Height="15" Margin="0,0,1,0" ToolTip="社区网页 :3000">
-            <Ellipse x:Name="Halo1" Width="15" Height="15" Fill="$($theme.colors.lightGreenGlow)"/>
-            <Ellipse x:Name="Dot1" Width="7" Height="7" Fill="$($theme.colors.lightGray)"/>
-          </Grid>
-          <Grid Width="15" Height="15" Margin="0,0,1,0" ToolTip="社区接口 :8790">
-            <Ellipse x:Name="Halo2" Width="15" Height="15" Fill="$($theme.colors.lightGreenGlow)"/>
-            <Ellipse x:Name="Dot2" Width="7" Height="7" Fill="$($theme.colors.lightGray)"/>
-          </Grid>
-          <Grid Width="15" Height="15" Margin="0,0,8,0" ToolTip="ChatGPT :9222">
-            <Ellipse x:Name="Halo3" Width="15" Height="15" Fill="$($theme.colors.lightGreenGlow)"/>
-            <Ellipse x:Name="Dot3" Width="7" Height="7" Fill="$($theme.colors.lightGray)"/>
-          </Grid>
-          <Border Width="1" Height="14" Background="$($theme.colors.divider)" Margin="0,0,6,0"/>
+          <StackPanel x:Name="CapsuleDotsHost" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,7,0"/>
+          <Border Width="1" Height="15" Background="$($theme.colors.divider)" Margin="0,0,7,0"/>
         </StackPanel>
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
-          <TextBlock Text="A2A " Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.monoFamily)" FontSize="11" VerticalAlignment="Center"/>
-          <TextBlock x:Name="CapsuleQuota" Text="0/30" Foreground="$($theme.colors.accentGold)" FontFamily="$($theme.metrics.monoFamily)" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+          <TextBlock x:Name="CapsuleA2ALabel" Text="A2A " Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.monoFamily)" FontSize="12" VerticalAlignment="Center"/>
+          <TextBlock x:Name="CapsuleQuota" Text="0/30" Foreground="$($theme.colors.accentGold)" FontFamily="$($theme.metrics.monoFamily)" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
           <Grid x:Name="EvoDotBox" Width="11" Height="11" Margin="4,0,0,0" VerticalAlignment="Center" Visibility="Collapsed" ToolTip="有自进化记忆观测数据">
             <Ellipse x:Name="EvoHalo" Width="11" Height="11" Fill="$($theme.colors.evoDotGlow)"/>
             <Ellipse x:Name="EvoCore" Width="5" Height="5" Fill="$($theme.colors.evoDot)"/>
           </Grid>
-          <TextBlock Text=" ▾" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="10" VerticalAlignment="Center" Margin="1,0,0,0"/>
+          <TextBlock x:Name="CapsuleCaret" Text=" ▾" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11" VerticalAlignment="Center" Margin="1,0,0,0"/>
         </StackPanel>
       </DockPanel>
     </Border>
 
-    <!-- 02/03. 展开态双模悬浮面板（388px 宽 · r=14 · 守护 | 进化切换） -->
+    <!-- 02/03. 展开态双模悬浮面板（v3：宽与行高随 S/M/L/XL 四档字号自适应，默认 M 档） -->
     <Border x:Name="PanelBorder"
             Visibility="Collapsed"
-            Width="$($theme.metrics.panelWidth)"
+            Width="460"
             Background="$($theme.colors.panelBg)"
             BorderBrush="$($theme.colors.panelBorder)"
             BorderThickness="1"
@@ -598,14 +713,13 @@ $xaml = @"
         <DropShadowEffect BlurRadius="32" ShadowDepth="10" Opacity="0.54" Color="#05080F"/>
       </Border.Effect>
       <StackPanel>
-        <!-- 顶栏（可拖拽：守印 + 守护|进化双段切换 + 状态徽章 + 收起/关闭） -->
+        <!-- 顶栏（可拖拽：守印 + 守护|进化双段切换 + 状态徽章 + 字号切换 + 收起/关闭） -->
         <Border x:Name="PanelHeader" Background="$($theme.colors.headerBg)" BorderBrush="$($theme.colors.divider)" BorderThickness="0,0,0,1" Padding="14,10" Cursor="SizeAll">
           <DockPanel LastChildFill="False">
             <StackPanel Orientation="Horizontal" DockPanel.Dock="Left" VerticalAlignment="Center">
-              <Border Width="22" Height="22" CornerRadius="6" Background="#1AC49776" BorderBrush="#66C49776" BorderThickness="1" Margin="0,0,8,0">
-                <TextBlock Text="守" Foreground="$($theme.colors.accentGold)" FontFamily="$($theme.metrics.serifFamily)" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              <Border x:Name="BrandSeal" Width="24" Height="24" CornerRadius="6" Background="#1AC49776" BorderBrush="#66C49776" BorderThickness="1" Margin="0,0,8,0">
+                <TextBlock x:Name="BrandSealText" Text="守" Foreground="$($theme.colors.accentGold)" FontFamily="$($theme.metrics.serifFamily)" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
               </Border>
-              <!-- 守护 | 进化 双段切换胶囊 -->
               <Border Background="$($theme.colors.tabTrackBg)" BorderBrush="$($theme.colors.tabTrackBorder)" BorderThickness="1" CornerRadius="8" Padding="2">
                 <StackPanel Orientation="Horizontal">
                   <Button x:Name="TabGuard" Content="守护" Style="{StaticResource ModeTabBtn}"/>
@@ -614,69 +728,83 @@ $xaml = @"
               </Border>
             </StackPanel>
             <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
-              <Border x:Name="HeaderBadge" Background="#213FA88E" BorderBrush="#4D3FA88E" BorderThickness="1" CornerRadius="10" Padding="8,2" Margin="0,0,7,0" VerticalAlignment="Center">
-                <TextBlock x:Name="HeaderBadgeText" Text="• 4/4 在线" Foreground="$($theme.colors.lightGreen)" FontFamily="$($theme.metrics.fontFamily)" FontSize="10.5" FontWeight="SemiBold"/>
+              <Border x:Name="HeaderBadge" Background="#213FA88E" BorderBrush="#4D3FA88E" BorderThickness="1" CornerRadius="10" Padding="8,2" Margin="0,0,6,0" VerticalAlignment="Center">
+                <TextBlock x:Name="HeaderBadgeText" Text="• 5/5 在线" Foreground="$($theme.colors.lightGreen)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11.5" FontWeight="SemiBold"/>
               </Border>
-              <Button x:Name="BtnCollapse" Content="—" Style="{StaticResource HudBtn}" Width="24" Height="24" Padding="0" FontSize="11" Margin="0,0,5,0" ToolTip="收起为桌面胶囊"/>
-              <Button x:Name="BtnCloseWin" Content="×" Style="{StaticResource StopBtn}" Width="24" Height="24" Padding="0" FontSize="12" ToolTip="关闭悬浮小条（不影响后台服务）"/>
+              <Button x:Name="BtnFontSize" Content="字M" Style="{StaticResource HudBtn}" Height="26" Padding="7,0" FontSize="11.5" Margin="0,0,5,0" ToolTip="点击循环切换字号（紧凑 S / 标准 M / 大 L / 超大 XL，自动保存）"/>
+              <Button x:Name="BtnCollapse" Content="—" Style="{StaticResource HudBtn}" Width="26" Height="26" Padding="0" FontSize="12" Margin="0,0,5,0" ToolTip="收起为桌面胶囊"/>
+              <Button x:Name="BtnCloseWin" Content="×" Style="{StaticResource StopBtn}" Width="26" Height="26" Padding="0" FontSize="13" ToolTip="关闭悬浮小条（不影响后台服务）"/>
             </StackPanel>
           </DockPanel>
         </Border>
 
         <!-- ============ 模式 A：服务守护视图 ============ -->
         <StackPanel x:Name="GuardView" Visibility="Visible">
-          <StackPanel x:Name="RowsHost" Margin="14,12,14,4"/>
+          <ScrollViewer x:Name="RowsScroll" VerticalScrollBarVisibility="Auto" MaxHeight="520">
+            <StackPanel x:Name="RowsHost" Margin="14,12,14,4"/>
+          </ScrollViewer>
 
-          <Border x:Name="FooterBar" BorderBrush="$($theme.colors.divider)" BorderThickness="0,1,0,0" Height="41" Padding="14,0">
+          <Border x:Name="FooterBar" BorderBrush="$($theme.colors.divider)" BorderThickness="0,1,0,0" Height="44" Padding="14,0">
             <DockPanel LastChildFill="False" VerticalAlignment="Center">
-              <TextBlock Text="▸ 点击服务「日志」展开最近 20 行" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11" VerticalAlignment="Center" DockPanel.Dock="Left"/>
-              <TextBlock x:Name="FooterTime" Text="--:-- 巡检" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.monoFamily)" FontSize="11" VerticalAlignment="Center" DockPanel.Dock="Right"/>
+              <TextBlock x:Name="GuardFooterHint" Text="▸ 点击服务「日志」展开最近 20 行" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="12" VerticalAlignment="Center" DockPanel.Dock="Left"/>
+              <TextBlock x:Name="FooterTime" Text="--:-- 巡检" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.monoFamily)" FontSize="12" VerticalAlignment="Center" DockPanel.Dock="Right"/>
             </DockPanel>
           </Border>
 
-          <Border x:Name="LogDrawer" Visibility="Collapsed" Background="$($theme.colors.logBg)" BorderBrush="$($theme.colors.divider)" BorderThickness="0,1,0,0" CornerRadius="0,0,13,13" Height="235" Padding="14,10,14,10">
+          <Border x:Name="LogDrawer" Visibility="Collapsed" Background="$($theme.colors.logBg)" BorderBrush="$($theme.colors.divider)" BorderThickness="0,1,0,0" CornerRadius="0,0,13,13" Height="272" Padding="14,10,14,10">
             <DockPanel LastChildFill="True">
               <DockPanel DockPanel.Dock="Top" LastChildFill="False" Margin="0,0,0,8">
-                <TextBlock x:Name="LogTitle" Text="▾ 最近 20 行日志" Foreground="$($theme.colors.accentGold)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11.5" FontWeight="SemiBold" DockPanel.Dock="Left" VerticalAlignment="Center"/>
+                <TextBlock x:Name="LogTitle" Text="▾ 最近 20 行日志" Foreground="$($theme.colors.accentGold)" FontFamily="$($theme.metrics.fontFamily)" FontSize="12.5" FontWeight="SemiBold" DockPanel.Dock="Left" VerticalAlignment="Center"/>
                 <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
                   <Button x:Name="BtnCopyLog" Content="复制" Style="{StaticResource GhostLinkBtn}" Margin="0,0,4,0"/>
                   <Button x:Name="BtnCloseLog" Content="收起" Style="{StaticResource GhostLinkBtn}"/>
                 </StackPanel>
               </DockPanel>
               <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
-                <TextBlock x:Name="LogText" FontFamily="$($theme.metrics.monoFamily)" FontSize="10.5" LineHeight="17" TextWrapping="NoWrap"/>
+                <TextBlock x:Name="LogText" FontFamily="$($theme.metrics.monoFamily)" FontSize="11.5" LineHeight="19" TextWrapping="NoWrap"/>
               </ScrollViewer>
             </DockPanel>
           </Border>
         </StackPanel>
 
-        <!-- ============ 模式 B：自进化 SQLite 观测视图（1:1 对齐 Figma 226:2） ============ -->
+        <!-- ============ 模式 B：自进化 SQLite 观测视图（v3：四席圆头像 + 能力边界卡 + 控熵四卡 + 下钻抽屉） ============ -->
         <StackPanel x:Name="EvoView" Visibility="Collapsed">
           <StackPanel Margin="14,10,14,10">
-            <!-- Agent 切换药丸行 -->
+            <!-- 四席圆形头像切换药丸行 -->
             <WrapPanel x:Name="EvoAgentsHost" Margin="0,0,0,8"/>
 
-            <!-- 控熵总分顶卡 -->
-            <Border Background="$($theme.colors.rowBg)" BorderBrush="$($theme.colors.scoreCardBorder)" BorderThickness="1" CornerRadius="10" Padding="12,9" Margin="0,0,0,8">
-              <DockPanel LastChildFill="False">
-                <StackPanel DockPanel.Dock="Left">
-                  <TextBlock Text="控熵总分" Foreground="$($theme.colors.textSecondary)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11"/>
-                  <StackPanel Orientation="Horizontal" Margin="0,2,0,0" VerticalAlignment="Center">
-                    <TextBlock x:Name="EvoScoreVal" Text="--" Foreground="$($theme.colors.lightGreen)" FontFamily="$($theme.metrics.monoFamily)" FontSize="22" FontWeight="Bold" VerticalAlignment="Bottom"/>
-                    <TextBlock Text=" / 100" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.monoFamily)" FontSize="11.5" VerticalAlignment="Bottom" Margin="2,0,8,3"/>
-                    <Border x:Name="EvoScoreBadge" Background="#213FA88E" BorderBrush="#4D3FA88E" BorderThickness="1" CornerRadius="9" Padding="7,1" VerticalAlignment="Center">
-                      <TextBlock x:Name="EvoScoreBadgeText" Text="加载中" Foreground="$($theme.colors.lightGreen)" FontFamily="$($theme.metrics.fontFamily)" FontSize="10" FontWeight="SemiBold"/>
+            <!-- 角色名片＋能力边界＋控熵总分融合主卡 -->
+            <Border Background="$($theme.colors.rowBg)" BorderBrush="$($theme.colors.scoreCardBorder)" BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,8">
+              <StackPanel>
+                <!-- 上段：左侧圆头像＋名/岗，右侧控熵总分与等级徽章 -->
+                <DockPanel LastChildFill="True">
+                  <StackPanel DockPanel.Dock="Right" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="8,0,0,0">
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Bottom">
+                      <TextBlock x:Name="EvoScoreVal" Text="--" Foreground="$($theme.colors.lightGreen)" FontFamily="$($theme.metrics.monoFamily)" FontSize="24" FontWeight="Bold" VerticalAlignment="Bottom"/>
+                      <TextBlock x:Name="EvoScoreUnit" Text=" /100" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.monoFamily)" FontSize="12" VerticalAlignment="Bottom" Margin="2,0,0,3"/>
+                    </StackPanel>
+                    <Border x:Name="EvoScoreBadge" Background="#213FA88E" BorderBrush="#4D3FA88E" BorderThickness="1" CornerRadius="9" Padding="7,1" HorizontalAlignment="Right" Margin="0,3,0,0">
+                      <TextBlock x:Name="EvoScoreBadgeText" Text="加载中" Foreground="$($theme.colors.lightGreen)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11" FontWeight="SemiBold"/>
                     </Border>
                   </StackPanel>
-                </StackPanel>
-                <StackPanel DockPanel.Dock="Right" HorizontalAlignment="Right" VerticalAlignment="Center">
-                  <TextBlock Text="本地 SQLite + FTS5" Foreground="$($theme.colors.textPrimary)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11.5" FontWeight="SemiBold" HorizontalAlignment="Right"/>
-                  <TextBlock x:Name="EvoScoreSub" Text="只读聚合 · 0 Token" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="10.5" HorizontalAlignment="Right" Margin="0,4,0,0"/>
-                </StackPanel>
-              </DockPanel>
+                  <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Grid x:Name="EvoProfileAvatarHost" Width="50" Height="50" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                    <StackPanel VerticalAlignment="Center">
+                      <TextBlock x:Name="EvoProfileName" Text="--" Foreground="$($theme.colors.textPrimary)" FontFamily="$($theme.metrics.fontFamily)" FontSize="15" FontWeight="SemiBold"/>
+                      <TextBlock x:Name="EvoProfileRole" Text="--" Foreground="$($theme.colors.accentGold)" FontFamily="$($theme.metrics.fontFamily)" FontSize="12" Margin="0,2,0,0"/>
+                      <TextBlock x:Name="EvoScoreSub" Text="只读聚合 · 0 Token" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11" Margin="0,2,0,0"/>
+                    </StackPanel>
+                  </StackPanel>
+                </DockPanel>
+
+                <!-- 分割线 + 角色能力短标签 + 一句话能力边界 -->
+                <Border Height="1" Background="$($theme.colors.divider)" Margin="0,8,0,8"/>
+                <WrapPanel x:Name="EvoCapsHost" Margin="0,0,0,4"/>
+                <TextBlock x:Name="EvoProfileBoundary" Text="边界：加载中…" Foreground="$($theme.colors.textSecondary)" FontFamily="$($theme.metrics.fontFamily)" FontSize="12" TextWrapping="Wrap" LineHeight="18"/>
+              </StackPanel>
             </Border>
 
-            <!-- 2×2 紧凑指标卡（间距 8px，圆角 10px） -->
+            <!-- 2×2 紧凑指标卡 -->
             <Grid Margin="0,0,0,8">
               <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
@@ -684,47 +812,47 @@ $xaml = @"
                 <ColumnDefinition Width="*"/>
               </Grid.ColumnDefinitions>
               <Grid.RowDefinitions>
-                <RowDefinition Height="68"/>
+                <RowDefinition x:Name="KpiRow0" Height="80"/>
                 <RowDefinition Height="8"/>
-                <RowDefinition Height="68"/>
+                <RowDefinition x:Name="KpiRow2" Height="80"/>
               </Grid.RowDefinitions>
 
               <!-- 卡 1：Schema 规范度 -->
               <Border x:Name="KpiCardSchema" Grid.Row="0" Grid.Column="0" Background="$($theme.colors.rowBg)" BorderBrush="$($theme.colors.rowBorder)" BorderThickness="1" CornerRadius="10" Padding="11,6" Cursor="Hand" ToolTip="点击展开 Schema 字段与置信度抽屉">
                 <StackPanel VerticalAlignment="Center">
-                  <TextBlock Text="Schema 规范度" Foreground="$($theme.colors.textSecondary)" FontFamily="$($theme.metrics.fontFamily)" FontSize="10.5"/>
-                  <TextBlock x:Name="KpiSchemaVal" Text="--%" Foreground="$($theme.colors.lightGreen)" FontFamily="$($theme.metrics.monoFamily)" FontSize="16" FontWeight="Bold" Margin="0,1,0,1"/>
-                  <TextBlock x:Name="KpiSchemaSub" Text="-- 字段 · -- 废弃" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="10"/>
+                  <TextBlock x:Name="KpiSchemaLbl" Text="Schema 规范度" Foreground="$($theme.colors.textSecondary)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11.5"/>
+                  <TextBlock x:Name="KpiSchemaVal" Text="--%" Foreground="$($theme.colors.lightGreen)" FontFamily="$($theme.metrics.monoFamily)" FontSize="18" FontWeight="Bold" Margin="0,1,0,1"/>
+                  <TextBlock x:Name="KpiSchemaSub" Text="-- 字段 · -- 废弃" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11" TextTrimming="CharacterEllipsis"/>
                 </StackPanel>
               </Border>
 
               <!-- 卡 2：搜索策略多样性 -->
               <Border Grid.Row="0" Grid.Column="2" Background="$($theme.colors.rowBg)" BorderBrush="$($theme.colors.rowBorder)" BorderThickness="1" CornerRadius="10" Padding="11,6">
                 <StackPanel VerticalAlignment="Center">
-                  <TextBlock Text="搜索策略多样性" Foreground="$($theme.colors.textSecondary)" FontFamily="$($theme.metrics.fontFamily)" FontSize="10.5"/>
-                  <TextBlock x:Name="KpiStratVal" Text="-- bit" Foreground="$($theme.colors.accentGold)" FontFamily="$($theme.metrics.monoFamily)" FontSize="16" FontWeight="Bold" Margin="0,1,0,1"/>
-                  <TextBlock x:Name="KpiStratSub" Text="FTS / 短词 / SQL / Dify" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="10"/>
+                  <TextBlock x:Name="KpiStratLbl" Text="搜索策略多样性" Foreground="$($theme.colors.textSecondary)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11.5"/>
+                  <TextBlock x:Name="KpiStratVal" Text="-- bit" Foreground="$($theme.colors.accentGold)" FontFamily="$($theme.metrics.monoFamily)" FontSize="18" FontWeight="Bold" Margin="0,1,0,1"/>
+                  <TextBlock x:Name="KpiStratSub" Text="FTS / 短词 / SQL / Dify" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11" TextTrimming="CharacterEllipsis"/>
                 </StackPanel>
               </Border>
 
               <!-- 卡 3：因果链 · 证伪比 -->
               <Border x:Name="KpiCardCausal" Grid.Row="2" Grid.Column="0" Background="$($theme.colors.rowBg)" BorderBrush="$($theme.colors.rowBorder)" BorderThickness="1" CornerRadius="10" Padding="11,6" Cursor="Hand" ToolTip="点击展开因果链（证伪/验证）抽屉">
                 <StackPanel VerticalAlignment="Center">
-                  <TextBlock Text="因果链 · 证伪比" Foreground="$($theme.colors.textSecondary)" FontFamily="$($theme.metrics.fontFamily)" FontSize="10.5"/>
+                  <TextBlock x:Name="KpiCausalLbl" Text="因果链 · 证伪比" Foreground="$($theme.colors.textSecondary)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11.5"/>
                   <StackPanel Orientation="Horizontal" Margin="0,1,0,1">
-                    <TextBlock x:Name="KpiCausalRej" Text="0" Foreground="$($theme.colors.lightYellow)" FontFamily="$($theme.metrics.monoFamily)" FontSize="16" FontWeight="Bold"/>
-                    <TextBlock x:Name="KpiCausalTot" Text=" / 0" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.monoFamily)" FontSize="14" VerticalAlignment="Bottom" Margin="1,0,0,1"/>
+                    <TextBlock x:Name="KpiCausalRej" Text="0" Foreground="$($theme.colors.lightYellow)" FontFamily="$($theme.metrics.monoFamily)" FontSize="18" FontWeight="Bold"/>
+                    <TextBlock x:Name="KpiCausalTot" Text=" / 0" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.monoFamily)" FontSize="15" VerticalAlignment="Bottom" Margin="1,0,0,1"/>
                   </StackPanel>
-                  <TextBlock x:Name="KpiCausalSub" Text="-- 证伪" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="10"/>
+                  <TextBlock x:Name="KpiCausalSub" Text="-- 证伪" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11" TextTrimming="CharacterEllipsis"/>
                 </StackPanel>
               </Border>
 
               <!-- 卡 4：活档对账状态 -->
               <Border Grid.Row="2" Grid.Column="2" Background="$($theme.colors.rowBg)" BorderBrush="$($theme.colors.rowBorder)" BorderThickness="1" CornerRadius="10" Padding="11,6">
                 <StackPanel VerticalAlignment="Center">
-                  <TextBlock Text="活档对账状态" Foreground="$($theme.colors.textSecondary)" FontFamily="$($theme.metrics.fontFamily)" FontSize="10.5"/>
-                  <TextBlock x:Name="KpiDocsVal" Text="-- / --" Foreground="$($theme.colors.lightGreen)" FontFamily="$($theme.metrics.monoFamily)" FontSize="16" FontWeight="Bold" Margin="0,1,0,1"/>
-                  <TextBlock x:Name="KpiDocsSub" Text="等待对账" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="10"/>
+                  <TextBlock x:Name="KpiDocsLbl" Text="活档对账状态" Foreground="$($theme.colors.textSecondary)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11.5"/>
+                  <TextBlock x:Name="KpiDocsVal" Text="-- / --" Foreground="$($theme.colors.lightGreen)" FontFamily="$($theme.metrics.monoFamily)" FontSize="18" FontWeight="Bold" Margin="0,1,0,1"/>
+                  <TextBlock x:Name="KpiDocsSub" Text="等待对账" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11" TextTrimming="CharacterEllipsis"/>
                 </StackPanel>
               </Border>
             </Grid>
@@ -733,8 +861,8 @@ $xaml = @"
             <Border Background="$($theme.colors.rowBg)" BorderBrush="$($theme.colors.rowBorder)" BorderThickness="1" CornerRadius="10" Padding="11,8">
               <StackPanel>
                 <DockPanel LastChildFill="False" Margin="0,0,0,6">
-                  <TextBlock x:Name="TierTitle" Text="Schema 层级占比（共 -- 字段）" Foreground="$($theme.colors.textSecondary)" FontFamily="$($theme.metrics.fontFamily)" FontSize="10.5" DockPanel.Dock="Left"/>
-                  <TextBlock x:Name="TierRight" Text="映射 -- 条" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="10" DockPanel.Dock="Right"/>
+                  <TextBlock x:Name="TierTitle" Text="Schema 层级占比（共 -- 字段）" Foreground="$($theme.colors.textSecondary)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11.5" DockPanel.Dock="Left"/>
+                  <TextBlock x:Name="TierRight" Text="映射 -- 条" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11" DockPanel.Dock="Right"/>
                 </DockPanel>
                 <Border CornerRadius="2.5" ClipToBounds="True" Height="5" Background="#14F4EFE4" Margin="0,0,0,6">
                   <Grid x:Name="TierBarGrid">
@@ -750,26 +878,26 @@ $xaml = @"
                 </Border>
                 <StackPanel Orientation="Horizontal">
                   <Ellipse Width="6" Height="6" Fill="$($theme.colors.tierL1Bar)" Margin="0,0,5,0" VerticalAlignment="Center"/>
-                  <TextBlock x:Name="LegL1" Text="L1 锁死 --" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="10" Margin="0,0,14,0"/>
+                  <TextBlock x:Name="LegL1" Text="L1 锁死 --" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11" Margin="0,0,14,0"/>
                   <Ellipse Width="6" Height="6" Fill="$($theme.colors.tierL2Bar)" Margin="0,0,5,0" VerticalAlignment="Center"/>
-                  <TextBlock x:Name="LegL2" Text="L2 自治 --" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="10" Margin="0,0,14,0"/>
+                  <TextBlock x:Name="LegL2" Text="L2 自治 --" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11" Margin="0,0,14,0"/>
                   <Ellipse Width="6" Height="6" Fill="$($theme.colors.tierL3Bar)" Margin="0,0,5,0" VerticalAlignment="Center"/>
-                  <TextBlock x:Name="LegL3" Text="L3 实验 --" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="10"/>
+                  <TextBlock x:Name="LegL3" Text="L3 实验 --" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11"/>
                 </StackPanel>
               </StackPanel>
             </Border>
           </StackPanel>
 
-          <!-- 进化视图常态底栏（点击展开 235px 下钻抽屉） -->
-          <Border x:Name="EvoFooterBar" BorderBrush="$($theme.colors.divider)" BorderThickness="0,1,0,0" Height="41" Padding="14,0" Cursor="Hand" Background="Transparent">
+          <!-- 进化视图常态底栏 -->
+          <Border x:Name="EvoFooterBar" BorderBrush="$($theme.colors.divider)" BorderThickness="0,1,0,0" Height="44" Padding="14,0" Cursor="Hand" Background="Transparent">
             <DockPanel LastChildFill="False" VerticalAlignment="Center">
-              <TextBlock Text="▸ 展开下钻抽屉：Schema 置信度 / 因果链" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11" VerticalAlignment="Center" DockPanel.Dock="Left"/>
-              <TextBlock x:Name="EvoFooterTime" Text="--:-- 同步" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.monoFamily)" FontSize="11" VerticalAlignment="Center" DockPanel.Dock="Right"/>
+              <TextBlock x:Name="EvoFooterHint" Text="▸ 展开下钻抽屉：Schema 置信度 / 因果链" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="12" VerticalAlignment="Center" DockPanel.Dock="Left"/>
+              <TextBlock x:Name="EvoFooterTime" Text="--:-- 同步" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.monoFamily)" FontSize="12" VerticalAlignment="Center" DockPanel.Dock="Right"/>
             </DockPanel>
           </Border>
 
-          <!-- 进化视图 235px 深墨下钻抽屉（底角 r=13 · 双切 Schema 字段与置信度 / 因果链） -->
-          <Border x:Name="EvoDrawer" Visibility="Collapsed" Background="$($theme.colors.logBg)" BorderBrush="$($theme.colors.divider)" BorderThickness="0,1,0,0" CornerRadius="0,0,13,13" Height="235" Padding="14,10,14,10">
+          <!-- 进化视图深墨下钻抽屉 -->
+          <Border x:Name="EvoDrawer" Visibility="Collapsed" Background="$($theme.colors.logBg)" BorderBrush="$($theme.colors.divider)" BorderThickness="0,1,0,0" CornerRadius="0,0,13,13" Height="272" Padding="14,10,14,10">
             <DockPanel LastChildFill="True">
               <DockPanel DockPanel.Dock="Top" LastChildFill="False" Margin="0,0,0,8">
                 <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
@@ -779,25 +907,23 @@ $xaml = @"
                 <Button x:Name="BtnCloseEvoDrawer" Content="收起" Style="{StaticResource GhostLinkBtn}" DockPanel.Dock="Right" VerticalAlignment="Top"/>
               </DockPanel>
 
-              <!-- 抽屉切页 A：Schema 字段与置信度 -->
               <DockPanel x:Name="EvoSchemaPane" Visibility="Visible" LastChildFill="True">
                 <Grid DockPanel.Dock="Top" Margin="0,0,10,5">
                   <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="170"/>
-                    <ColumnDefinition Width="74"/>
+                    <ColumnDefinition x:Name="SchemaHdrCol0" Width="204"/>
+                    <ColumnDefinition x:Name="SchemaHdrCol1" Width="88"/>
                     <ColumnDefinition Width="*"/>
                   </Grid.ColumnDefinitions>
-                  <TextBlock Grid.Column="0" Text="字段名" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="10"/>
-                  <TextBlock Grid.Column="1" Text="层级 · 来源" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="10"/>
-                  <TextBlock Grid.Column="2" Text="置信度" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="10" HorizontalAlignment="Right"/>
+                  <TextBlock x:Name="SchemaHdrName" Grid.Column="0" Text="字段名" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11"/>
+                  <TextBlock x:Name="SchemaHdrTier" Grid.Column="1" Text="层级 · 来源" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11"/>
+                  <TextBlock x:Name="SchemaHdrConf" Grid.Column="2" Text="置信度" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11" HorizontalAlignment="Right"/>
                 </Grid>
-                <TextBlock DockPanel.Dock="Bottom" Text="高 ≥80% 玉绿 · 中 50–79% 琥珀 · 低 &lt;50% 朱砂（公式实算）" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="9.5" Margin="0,2,0,0"/>
+                <TextBlock x:Name="SchemaLegend" DockPanel.Dock="Bottom" Text="高 ≥80% 玉绿 · 中 50–79% 琥珀 · 低 &lt;50% 朱砂（公式实算）" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="10.5" Margin="0,2,0,0"/>
                 <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,0,0,6">
                   <StackPanel x:Name="EvoSchemaList" Margin="0,0,8,0"/>
                 </ScrollViewer>
               </DockPanel>
 
-              <!-- 抽屉切页 B：因果链（证伪/验证） -->
               <ScrollViewer x:Name="EvoCausalPane" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                 <StackPanel x:Name="EvoCausalList" Margin="0,0,8,0"/>
               </ScrollViewer>
@@ -815,111 +941,155 @@ $win = [Windows.Markup.XamlReader]::Load($reader)
 
 # 顶层与守护视图控件
 $CapsuleBorder   = $win.FindName("CapsuleBorder")
-$PanelBorder     = $win.FindName("PanelBorder")
-$PanelHeader     = $win.FindName("PanelHeader")
+$CapsuleDotsHost = $win.FindName("CapsuleDotsHost")
+$CapsuleA2ALabel = $win.FindName("CapsuleA2ALabel")
 $CapsuleQuota    = $win.FindName("CapsuleQuota")
+$CapsuleCaret    = $win.FindName("CapsuleCaret")
 $EvoDotBox       = $win.FindName("EvoDotBox")
 $EvoHalo         = $win.FindName("EvoHalo")
+$PanelBorder     = $win.FindName("PanelBorder")
+$PanelHeader     = $win.FindName("PanelHeader")
+$BrandSeal       = $win.FindName("BrandSeal")
+$BrandSealText   = $win.FindName("BrandSealText")
 $HeaderBadge     = $win.FindName("HeaderBadge")
 $HeaderBadgeText = $win.FindName("HeaderBadgeText")
 $TabGuard        = $win.FindName("TabGuard")
 $TabEvo          = $win.FindName("TabEvo")
+$BtnFontSize     = $win.FindName("BtnFontSize")
+$BtnCollapse     = $win.FindName("BtnCollapse")
+$BtnCloseWin     = $win.FindName("BtnCloseWin")
 $GuardView       = $win.FindName("GuardView")
 $EvoView         = $win.FindName("EvoView")
-$FooterBar       = $win.FindName("FooterBar")
-$FooterTime      = $win.FindName("FooterTime")
+$RowsScroll      = $win.FindName("RowsScroll")
 $RowsHost        = $win.FindName("RowsHost")
+$FooterBar       = $win.FindName("FooterBar")
+$GuardFooterHint = $win.FindName("GuardFooterHint")
+$FooterTime      = $win.FindName("FooterTime")
 $LogDrawer       = $win.FindName("LogDrawer")
 $LogTitle        = $win.FindName("LogTitle")
 $LogText         = $win.FindName("LogText")
-$BtnCollapse     = $win.FindName("BtnCollapse")
-$BtnCloseWin     = $win.FindName("BtnCloseWin")
 $BtnCopyLog      = $win.FindName("BtnCopyLog")
 $BtnCloseLog     = $win.FindName("BtnCloseLog")
 
 # 进化视图控件
-$EvoAgentsHost     = $win.FindName("EvoAgentsHost")
-$EvoScoreVal       = $win.FindName("EvoScoreVal")
-$EvoScoreBadge     = $win.FindName("EvoScoreBadge")
-$EvoScoreBadgeText = $win.FindName("EvoScoreBadgeText")
-$EvoScoreSub       = $win.FindName("EvoScoreSub")
-$KpiCardSchema     = $win.FindName("KpiCardSchema")
-$KpiCardCausal     = $win.FindName("KpiCardCausal")
-$KpiSchemaVal      = $win.FindName("KpiSchemaVal")
-$KpiSchemaSub      = $win.FindName("KpiSchemaSub")
-$KpiStratVal       = $win.FindName("KpiStratVal")
-$KpiStratSub       = $win.FindName("KpiStratSub")
-$KpiCausalRej      = $win.FindName("KpiCausalRej")
-$KpiCausalTot      = $win.FindName("KpiCausalTot")
-$KpiCausalSub      = $win.FindName("KpiCausalSub")
-$KpiDocsVal        = $win.FindName("KpiDocsVal")
-$KpiDocsSub        = $win.FindName("KpiDocsSub")
-$TierTitle         = $win.FindName("TierTitle")
-$TierRight         = $win.FindName("TierRight")
-$TierCol1          = $win.FindName("TierCol1")
-$TierCol2          = $win.FindName("TierCol2")
-$TierCol3          = $win.FindName("TierCol3")
-$LegL1             = $win.FindName("LegL1")
-$LegL2             = $win.FindName("LegL2")
-$LegL3             = $win.FindName("LegL3")
-$EvoFooterBar      = $win.FindName("EvoFooterBar")
-$EvoFooterTime     = $win.FindName("EvoFooterTime")
-$EvoDrawer         = $win.FindName("EvoDrawer")
-$EvoTabSchema      = $win.FindName("EvoTabSchema")
-$EvoTabCausal      = $win.FindName("EvoTabCausal")
-$BtnCloseEvoDrawer = $win.FindName("BtnCloseEvoDrawer")
-$EvoSchemaPane     = $win.FindName("EvoSchemaPane")
-$EvoSchemaList     = $win.FindName("EvoSchemaList")
-$EvoCausalPane     = $win.FindName("EvoCausalPane")
-$EvoCausalList     = $win.FindName("EvoCausalList")
+$EvoAgentsHost        = $win.FindName("EvoAgentsHost")
+$EvoProfileAvatarHost = $win.FindName("EvoProfileAvatarHost")
+$EvoProfileName       = $win.FindName("EvoProfileName")
+$EvoProfileRole       = $win.FindName("EvoProfileRole")
+$EvoCapsHost          = $win.FindName("EvoCapsHost")
+$EvoProfileBoundary   = $win.FindName("EvoProfileBoundary")
+$EvoScoreVal          = $win.FindName("EvoScoreVal")
+$EvoScoreUnit         = $win.FindName("EvoScoreUnit")
+$EvoScoreBadge        = $win.FindName("EvoScoreBadge")
+$EvoScoreBadgeText    = $win.FindName("EvoScoreBadgeText")
+$EvoScoreSub          = $win.FindName("EvoScoreSub")
+$KpiRow0              = $win.FindName("KpiRow0")
+$KpiRow2              = $win.FindName("KpiRow2")
+$KpiCardSchema        = $win.FindName("KpiCardSchema")
+$KpiCardCausal        = $win.FindName("KpiCardCausal")
+$KpiSchemaLbl         = $win.FindName("KpiSchemaLbl")
+$KpiSchemaVal         = $win.FindName("KpiSchemaVal")
+$KpiSchemaSub         = $win.FindName("KpiSchemaSub")
+$KpiStratLbl          = $win.FindName("KpiStratLbl")
+$KpiStratVal          = $win.FindName("KpiStratVal")
+$KpiStratSub          = $win.FindName("KpiStratSub")
+$KpiCausalLbl         = $win.FindName("KpiCausalLbl")
+$KpiCausalRej         = $win.FindName("KpiCausalRej")
+$KpiCausalTot         = $win.FindName("KpiCausalTot")
+$KpiCausalSub         = $win.FindName("KpiCausalSub")
+$KpiDocsLbl           = $win.FindName("KpiDocsLbl")
+$KpiDocsVal           = $win.FindName("KpiDocsVal")
+$KpiDocsSub           = $win.FindName("KpiDocsSub")
+$TierTitle            = $win.FindName("TierTitle")
+$TierRight            = $win.FindName("TierRight")
+$TierCol1             = $win.FindName("TierCol1")
+$TierCol2             = $win.FindName("TierCol2")
+$TierCol3             = $win.FindName("TierCol3")
+$LegL1                = $win.FindName("LegL1")
+$LegL2                = $win.FindName("LegL2")
+$LegL3                = $win.FindName("LegL3")
+$EvoFooterBar         = $win.FindName("EvoFooterBar")
+$EvoFooterHint        = $win.FindName("EvoFooterHint")
+$EvoFooterTime        = $win.FindName("EvoFooterTime")
+$EvoDrawer            = $win.FindName("EvoDrawer")
+$EvoTabSchema         = $win.FindName("EvoTabSchema")
+$EvoTabCausal         = $win.FindName("EvoTabCausal")
+$BtnCloseEvoDrawer    = $win.FindName("BtnCloseEvoDrawer")
+$EvoSchemaPane        = $win.FindName("EvoSchemaPane")
+$SchemaHdrCol0        = $win.FindName("SchemaHdrCol0")
+$SchemaHdrCol1        = $win.FindName("SchemaHdrCol1")
+$SchemaHdrName        = $win.FindName("SchemaHdrName")
+$SchemaHdrTier        = $win.FindName("SchemaHdrTier")
+$SchemaHdrConf        = $win.FindName("SchemaHdrConf")
+$SchemaLegend         = $win.FindName("SchemaLegend")
+$EvoSchemaList        = $win.FindName("EvoSchemaList")
+$EvoCausalPane        = $win.FindName("EvoCausalPane")
+$EvoCausalList        = $win.FindName("EvoCausalList")
 
-$Dots  = @($win.FindName("Dot0"),  $win.FindName("Dot1"),  $win.FindName("Dot2"),  $win.FindName("Dot3"))
-$Halos = @($win.FindName("Halo0"), $win.FindName("Halo1"), $win.FindName("Halo2"), $win.FindName("Halo3"))
-
-# Shift-left UI Automation 标识绑定（供 .NET UIAutomationClient / FlaUI 稳定定位，契约见 docs/svc-ui-automation-ids.md）
+# Shift-left UI Automation 标识绑定（契约见 docs/svc-ui-automation-ids.md）
 function Set-Aid($el, [string]$aid) {
   if ($null -ne $el -and $aid) {
     [System.Windows.Automation.AutomationProperties]::SetAutomationId($el, $aid)
   }
 }
-Set-Aid $win               "FsjHud.Window"
-Set-Aid $CapsuleQuota      "FsjHud.Capsule.Quota"
-Set-Aid $TabGuard          "FsjHud.Header.TabGuard"
-Set-Aid $TabEvo            "FsjHud.Header.TabEvo"
-Set-Aid $HeaderBadgeText   "FsjHud.Header.Badge"
-Set-Aid $BtnCollapse       "FsjHud.Header.BtnCollapse"
-Set-Aid $BtnCloseWin       "FsjHud.Header.BtnClose"
-Set-Aid $FooterTime        "FsjHud.Guard.FooterTime"
-Set-Aid $LogTitle          "FsjHud.Guard.LogTitle"
-Set-Aid $LogText           "FsjHud.Guard.LogText"
-Set-Aid $BtnCopyLog        "FsjHud.Guard.BtnCopyLog"
-Set-Aid $BtnCloseLog       "FsjHud.Guard.BtnCloseLog"
-Set-Aid $EvoScoreVal       "FsjHud.Evo.ScoreVal"
-Set-Aid $EvoScoreBadgeText "FsjHud.Evo.ScoreBadge"
-Set-Aid $EvoScoreSub       "FsjHud.Evo.ScoreSub"
-Set-Aid $KpiSchemaVal      "FsjHud.Evo.Kpi.SchemaVal"
-Set-Aid $KpiSchemaSub      "FsjHud.Evo.Kpi.SchemaSub"
-Set-Aid $KpiStratVal       "FsjHud.Evo.Kpi.StrategyVal"
-Set-Aid $KpiStratSub       "FsjHud.Evo.Kpi.StrategySub"
-Set-Aid $KpiCausalRej      "FsjHud.Evo.Kpi.CausalRej"
-Set-Aid $KpiCausalTot      "FsjHud.Evo.Kpi.CausalTot"
-Set-Aid $KpiCausalSub      "FsjHud.Evo.Kpi.CausalSub"
-Set-Aid $KpiDocsVal        "FsjHud.Evo.Kpi.DocsVal"
-Set-Aid $KpiDocsSub        "FsjHud.Evo.Kpi.DocsSub"
-Set-Aid $TierTitle         "FsjHud.Evo.TierTitle"
-Set-Aid $TierRight         "FsjHud.Evo.TierRight"
-Set-Aid $EvoFooterTime     "FsjHud.Evo.FooterTime"
-Set-Aid $EvoTabSchema      "FsjHud.Evo.Drawer.TabSchema"
-Set-Aid $EvoTabCausal      "FsjHud.Evo.Drawer.TabCausal"
-Set-Aid $BtnCloseEvoDrawer "FsjHud.Evo.Drawer.BtnClose"
+Set-Aid $win                "FsjHud.Window"
+Set-Aid $CapsuleQuota       "FsjHud.Capsule.Quota"
+Set-Aid $TabGuard           "FsjHud.Header.TabGuard"
+Set-Aid $TabEvo             "FsjHud.Header.TabEvo"
+Set-Aid $HeaderBadgeText    "FsjHud.Header.Badge"
+Set-Aid $BtnFontSize        "FsjHud.Header.BtnFontSize"
+Set-Aid $BtnCollapse        "FsjHud.Header.BtnCollapse"
+Set-Aid $BtnCloseWin        "FsjHud.Header.BtnClose"
+Set-Aid $FooterTime         "FsjHud.Guard.FooterTime"
+Set-Aid $LogTitle           "FsjHud.Guard.LogTitle"
+Set-Aid $LogText            "FsjHud.Guard.LogText"
+Set-Aid $BtnCopyLog         "FsjHud.Guard.BtnCopyLog"
+Set-Aid $BtnCloseLog        "FsjHud.Guard.BtnCloseLog"
+Set-Aid $EvoProfileName     "FsjHud.Evo.Profile.Name"
+Set-Aid $EvoProfileRole     "FsjHud.Evo.Profile.Role"
+Set-Aid $EvoProfileBoundary "FsjHud.Evo.Profile.Boundary"
+Set-Aid $EvoScoreVal        "FsjHud.Evo.ScoreVal"
+Set-Aid $EvoScoreBadgeText  "FsjHud.Evo.ScoreBadge"
+Set-Aid $EvoScoreSub        "FsjHud.Evo.ScoreSub"
+Set-Aid $KpiSchemaVal       "FsjHud.Evo.Kpi.SchemaVal"
+Set-Aid $KpiSchemaSub       "FsjHud.Evo.Kpi.SchemaSub"
+Set-Aid $KpiStratVal        "FsjHud.Evo.Kpi.StrategyVal"
+Set-Aid $KpiStratSub        "FsjHud.Evo.Kpi.StrategySub"
+Set-Aid $KpiCausalRej       "FsjHud.Evo.Kpi.CausalRej"
+Set-Aid $KpiCausalTot       "FsjHud.Evo.Kpi.CausalTot"
+Set-Aid $KpiCausalSub       "FsjHud.Evo.Kpi.CausalSub"
+Set-Aid $KpiDocsVal         "FsjHud.Evo.Kpi.DocsVal"
+Set-Aid $KpiDocsSub         "FsjHud.Evo.Kpi.DocsSub"
+Set-Aid $TierTitle          "FsjHud.Evo.TierTitle"
+Set-Aid $TierRight          "FsjHud.Evo.TierRight"
+Set-Aid $EvoFooterTime      "FsjHud.Evo.FooterTime"
+Set-Aid $EvoTabSchema       "FsjHud.Evo.Drawer.TabSchema"
+Set-Aid $EvoTabCausal       "FsjHud.Evo.Drawer.TabCausal"
+Set-Aid $BtnCloseEvoDrawer  "FsjHud.Evo.Drawer.BtnClose"
 
-# 右键菜单
+# 右键菜单（含四档字号直选）
 $ctx = New-Object System.Windows.Controls.ContextMenu
-$miExpand  = New-Object System.Windows.Controls.MenuItem; $miExpand.Header  = "展开 / 收起面板"
-$miSwitch  = New-Object System.Windows.Controls.MenuItem; $miSwitch.Header  = "切换 守护 / 进化 视图"
-$miRefresh = New-Object System.Windows.Controls.MenuItem; $miRefresh.Header = "立即巡检刷新"
-$miExit    = New-Object System.Windows.Controls.MenuItem; $miExit.Header    = "退出 FSJ 守护悬浮条"
-[void]$ctx.Items.Add($miExpand); [void]$ctx.Items.Add($miSwitch); [void]$ctx.Items.Add($miRefresh); [void]$ctx.Items.Add($miExit)
+$miExpand   = New-Object System.Windows.Controls.MenuItem; $miExpand.Header   = "展开 / 收起面板"
+$miSwitch   = New-Object System.Windows.Controls.MenuItem; $miSwitch.Header   = "切换 守护 / 进化 视图"
+$miFontMenu = New-Object System.Windows.Controls.MenuItem; $miFontMenu.Header = "字号大小"
+$script:fontMenuItems = @{}
+foreach ($fk in $script:fontOrder) {
+  $fp = $script:fontPresets[$fk]
+  $m = New-Object System.Windows.Controls.MenuItem
+  $m.Header = if ($fk -eq "M") { "$($fp.label)（默认）" } else { $fp.label }
+  $m.IsCheckable = $true
+  $m.Tag = $fk
+  $m.Add_Click({ param($s, $e); Apply-FontScale ([string]$s.Tag) $true })
+  $script:fontMenuItems[$fk] = $m
+  [void]$miFontMenu.Items.Add($m)
+}
+$miRefresh  = New-Object System.Windows.Controls.MenuItem; $miRefresh.Header  = "立即巡检刷新"
+$miExit     = New-Object System.Windows.Controls.MenuItem; $miExit.Header     = "退出 FSJ 守护悬浮条"
+[void]$ctx.Items.Add($miExpand)
+[void]$ctx.Items.Add($miSwitch)
+[void]$ctx.Items.Add($miFontMenu)
+[void]$ctx.Items.Add($miRefresh)
+[void]$ctx.Items.Add($miExit)
 $CapsuleBorder.ContextMenu = $ctx
 $PanelHeader.ContextMenu = $ctx
 
@@ -934,7 +1104,7 @@ $CapsuleBorder.Add_MouseLeave({
 
 $edgeGap = [int]$theme.metrics.edgeGap
 $wa = [System.Windows.SystemParameters]::WorkArea
-$win.Left = $wa.Right - ($theme.metrics.capsuleWidth + 28 + $edgeGap)
+$win.Left = $wa.Right - ($script:fontPresets[$script:fontSizeKey].capW + 28 + $edgeGap)
 $win.Top  = $wa.Top + $edgeGap
 
 $http = New-Object System.Net.Http.HttpClient
@@ -974,14 +1144,13 @@ function Start-AsyncPost([string]$path, $bodyObj, [scriptblock]$onDone) {
   } catch { if ($onDone) { & $onDone $null } }
 }
 
-$script:activeMode = "guard"      # "guard" | "evo"
 $script:lastData = $null
 $script:lastRenderKey = ""
+$script:capsuleDotsKey = ""
 $script:openLogId = $null
 $script:rawLogCache = ""
 $script:evoAgents = @()
 $script:evoAgentsKey = ""
-$script:selectedEvoAgent = $DefaultEvoAgent
 $script:lastEvoData = $null
 $script:evoDrawerTab = "schema"   # "schema" | "causal"
 
@@ -989,21 +1158,116 @@ function Snap-ToEdge([bool]$magneticEdge = $false, [bool]$animate = $true) {
   [FsjSmoothDrag]::SnapToEdge($win, $edgeGap, $magneticEdge, ($animate -and -not $isCapture))
 }
 
+function Apply-FontScale([string]$sizeKey, [bool]$persist = $false) {
+  if (-not $script:fontPresets.ContainsKey($sizeKey)) { $sizeKey = "M" }
+  $script:fontSizeKey = $sizeKey
+  $p = $script:fontPresets[$sizeKey]
+
+  # 胶囊与主面板尺寸联动
+  $CapsuleBorder.Width = [double]$p.capW
+  $CapsuleBorder.Height = [double]$p.capH
+  $CapsuleBorder.CornerRadius = New-Object System.Windows.CornerRadius([double]$p.capH / 2.0)
+  $CapsuleA2ALabel.FontSize = Fs 10.8
+  $CapsuleQuota.FontSize = Fs 11.3
+  $CapsuleCaret.FontSize = Fs 10
+
+  $PanelBorder.Width = [double]$p.panelW
+  $BrandSeal.Width = [Math]::Round(22 * [double]$p.scale)
+  $BrandSeal.Height = [Math]::Round(22 * [double]$p.scale)
+  $BrandSealText.FontSize = Fs 12
+
+  $TabGuard.Height = [double]$p.tabH; $TabGuard.FontSize = Fs 11.5
+  $TabEvo.Height   = [double]$p.tabH; $TabEvo.FontSize   = Fs 11.5
+  $HeaderBadgeText.FontSize = Fs 10.5
+
+  $BtnFontSize.Content = [string]$p.short
+  $BtnFontSize.Height = [double]$p.btnH - 2
+  $BtnFontSize.FontSize = Fs 10.5
+  $BtnCollapse.Width = [double]$p.btnH - 2; $BtnCollapse.Height = [double]$p.btnH - 2; $BtnCollapse.FontSize = Fs 11
+  $BtnCloseWin.Width = [double]$p.btnH - 2; $BtnCloseWin.Height = [double]$p.btnH - 2; $BtnCloseWin.FontSize = Fs 12
+
+  # 守护页底栏与日志抽屉
+  $maxRowsH = [Math]::Max(260, [Math]::Floor($wa.Height - 280))
+  $RowsScroll.MaxHeight = $maxRowsH
+  $FooterBar.Height = [double]$p.footH
+  $GuardFooterHint.FontSize = Fs 10.8
+  $FooterTime.FontSize = Fs 10.8
+  $LogDrawer.Height = [double]$p.drawerH
+  $LogTitle.FontSize = Fs 11.5
+  $BtnCopyLog.FontSize = Fs 10.8
+  $BtnCloseLog.FontSize = Fs 10.8
+  $LogText.FontSize = Fs 10.3
+  $LogText.LineHeight = [Math]::Round(16.5 * [double]$p.scale, 1)
+
+  # 进化页角色头卡与指标卡
+  $EvoProfileAvatarHost.Width = [double]$p.avatarLg
+  $EvoProfileAvatarHost.Height = [double]$p.avatarLg
+  $EvoProfileName.FontSize = Fs 13.5
+  $EvoProfileRole.FontSize = Fs 10.8
+  $EvoScoreSub.FontSize = Fs 10
+  $EvoProfileBoundary.FontSize = Fs 10.8
+  $EvoProfileBoundary.LineHeight = [Math]::Round(16 * [double]$p.scale, 1)
+  $EvoScoreVal.FontSize = Fs 21
+  $EvoScoreUnit.FontSize = Fs 11
+  $EvoScoreBadgeText.FontSize = Fs 10
+
+  $KpiRow0.Height = New-Object System.Windows.GridLength([double]$p.kpiH)
+  $KpiRow2.Height = New-Object System.Windows.GridLength([double]$p.kpiH)
+  foreach ($lbl in @($KpiSchemaLbl, $KpiStratLbl, $KpiCausalLbl, $KpiDocsLbl)) { $lbl.FontSize = Fs 10.5 }
+  foreach ($val in @($KpiSchemaVal, $KpiStratVal, $KpiCausalRej, $KpiDocsVal)) { $val.FontSize = Fs 15.5 }
+  $KpiCausalTot.FontSize = Fs 13.2
+  foreach ($sub in @($KpiSchemaSub, $KpiStratSub, $KpiCausalSub, $KpiDocsSub)) { $sub.FontSize = Fs 9.8 }
+
+  $TierTitle.FontSize = Fs 10.5
+  $TierRight.FontSize = Fs 10
+  foreach ($lg in @($LegL1, $LegL2, $LegL3)) { $lg.FontSize = Fs 10 }
+
+  $EvoFooterBar.Height = [double]$p.footH
+  $EvoFooterHint.FontSize = Fs 10.8
+  $EvoFooterTime.FontSize = Fs 10.8
+  $EvoDrawer.Height = [double]$p.drawerH
+  $EvoTabSchema.FontSize = Fs 11.2
+  $EvoTabCausal.FontSize = Fs 11.2
+  $BtnCloseEvoDrawer.FontSize = Fs 10.8
+  $SchemaHdrCol0.Width = New-Object System.Windows.GridLength([double]$p.schemaC0)
+  $SchemaHdrCol1.Width = New-Object System.Windows.GridLength([double]$p.schemaC1)
+  $SchemaHdrName.FontSize = Fs 10
+  $SchemaHdrTier.FontSize = Fs 10
+  $SchemaHdrConf.FontSize = Fs 10
+  $SchemaLegend.FontSize = Fs 9.5
+
+  foreach ($fk in $script:fontOrder) {
+    if ($script:fontMenuItems.ContainsKey($fk)) {
+      $script:fontMenuItems[$fk].IsChecked = ($fk -eq $sizeKey)
+    }
+  }
+
+  if ($persist) { Save-HudPrefs }
+  # 刷新动态内容区使其立即可见新字号与行高
+  if ($script:lastData) { $script:lastRenderKey = ""; Render-Rows $script:lastData }
+  if ($script:evoAgents -and $script:evoAgents.Count -gt 0) { Render-EvoAgents }
+  if ($script:lastEvoData) { Render-EvoOverview $script:lastEvoData }
+  Snap-ToEdge $false $false
+}
+
 function Update-HeaderBadge {
   if ($script:activeMode -eq "evo") {
     $HeaderBadge.Background = Brush "#213FA88E"
     $HeaderBadge.BorderBrush = Brush "#4D3FA88E"
     $HeaderBadgeText.Foreground = Brush $theme.colors.lightGreen
-    $HeaderBadgeText.Text = "• M2 运行中"
+    $cnt = if ($script:evoAgents) { $script:evoAgents.Count } else { 0 }
+    $HeaderBadgeText.Text = if ($cnt -gt 0) { "• $cnt 席观测" } else { "• M2 运行中" }
     return
   }
   $data = $script:lastData
   if (-not $data) { return }
+  $reqTotal = if ($null -ne $data.summary.required_total) { [int]$data.summary.required_total } else { [int]$data.summary.total }
+  $reqOk    = if ($null -ne $data.summary.required_healthy) { [int]$data.summary.required_healthy } else { [int]$data.summary.healthy }
   if ($data.summary.down -eq 0 -and $data.summary.warning -eq 0) {
     $HeaderBadge.Background = Brush "#213FA88E"
     $HeaderBadge.BorderBrush = Brush "#4D3FA88E"
     $HeaderBadgeText.Foreground = Brush $theme.colors.lightGreen
-    $HeaderBadgeText.Text = "• $($data.summary.healthy)/$($data.summary.total) 在线"
+    $HeaderBadgeText.Text = "• $reqOk/$reqTotal 在线"
   } else {
     $parts = @()
     if ($data.summary.warning -gt 0) { $parts += "$($data.summary.warning) 熔断" }
@@ -1016,7 +1280,7 @@ function Update-HeaderBadge {
   }
 }
 
-function Set-ActiveMode([string]$mode) {
+function Set-ActiveMode([string]$mode, [bool]$persist = $false) {
   $script:activeMode = $mode
   if ($mode -eq "guard") {
     $TabGuard.Background = Brush $theme.colors.tabActiveBg
@@ -1039,6 +1303,7 @@ function Set-ActiveMode([string]$mode) {
     $EvoView.Visibility = "Visible"
     Refresh-EvoData $false
   }
+  if ($persist) { Save-HudPrefs }
   Update-HeaderBadge
   Snap-ToEdge $false $false
 }
@@ -1071,41 +1336,42 @@ function Open-EvoDrawer([string]$tab = "schema") {
 
 function Render-EvoAgents {
   $EvoAgentsHost.Children.Clear()
-  $list = if ($script:evoAgents -and $script:evoAgents.Count -gt 0) { $script:evoAgents } else { @([PSCustomObject]@{ id = "061"; label = "061 令狐霜"; exists = $true }) }
+  $p = Get-CurPreset
+  $list = if ($script:evoAgents -and $script:evoAgents.Count -gt 0) { $script:evoAgents } else { @([PSCustomObject]@{ id = "061"; label = "061 令狐霜"; exists = $true; avatar_path = "" }) }
   foreach ($ag in $list) {
     $sel = ([string]$ag.id -eq $script:selectedEvoAgent)
     $btn = New-Object System.Windows.Controls.Button
     Set-Aid $btn "FsjHud.Evo.AgentPill.$($ag.id)"
     $btn.Cursor = "Hand"
-    $btn.Margin = New-Object System.Windows.Thickness(0, 0, 6, 4)
+    $btn.Margin = New-Object System.Windows.Thickness(0, 0, 5, 5)
     $btn.Tag = [string]$ag.id
     $btn.Background = if ($sel) { Brush $theme.colors.pillSelectedBg } else { Brush $theme.colors.btnBg }
     $btn.BorderBrush = if ($sel) { Brush $theme.colors.pillSelectedBorder } else { Brush $theme.colors.rowBorder }
     $btn.BorderThickness = New-Object System.Windows.Thickness(1)
+    if ($ag.role) { $btn.ToolTip = "$($ag.label) · $($ag.role)" }
 
     $sp = New-Object System.Windows.Controls.StackPanel
     $sp.Orientation = "Horizontal"
     $sp.VerticalAlignment = "Center"
-    if ($sel) {
-      $d = New-Object System.Windows.Shapes.Ellipse
-      $d.Width = 6; $d.Height = 6
-      $d.Fill = Brush $theme.colors.lightGreen
-      $d.Margin = New-Object System.Windows.Thickness(0, 0, 5, 0)
-      $d.VerticalAlignment = "Center"
-      [void]$sp.Children.Add($d)
-    }
+
+    # 圆形小头像（药丸内圆窗）
+    $av = New-CircularAvatar ([string]$ag.avatar_path) ([string]$ag.id) ([string]$ag.label) ([double]$p.avatarSm) $sel
+    $av.Margin = New-Object System.Windows.Thickness(0, 0, 6, 0)
+    [void]$sp.Children.Add($av)
+
     $t = New-Object System.Windows.Controls.TextBlock
     $t.Text = [string]$ag.label
     $t.Foreground = if ($sel) { Brush $theme.colors.textPrimary } else { Brush $theme.colors.textSecondary }
     $t.FontFamily = $theme.metrics.fontFamily
-    $t.FontSize = 11
+    $t.FontSize = Fs 10.8
     $t.FontWeight = if ($sel) { "SemiBold" } else { "Normal" }
+    $t.VerticalAlignment = "Center"
     [void]$sp.Children.Add($t)
 
     $tpl = New-Object System.Windows.Controls.ControlTemplate([System.Windows.Controls.Button])
     $bdFactory = New-Object System.Windows.FrameworkElementFactory([System.Windows.Controls.Border])
-    $bdFactory.SetValue([System.Windows.Controls.Border]::CornerRadiusProperty, (New-Object System.Windows.CornerRadius(12)))
-    $bdFactory.SetValue([System.Windows.Controls.Border]::PaddingProperty, (New-Object System.Windows.Thickness(9, 3, 9, 3)))
+    $bdFactory.SetValue([System.Windows.Controls.Border]::CornerRadiusProperty, (New-Object System.Windows.CornerRadius([Math]::Round(([double]$p.avatarSm + 8) / 2.0))))
+    $bdFactory.SetValue([System.Windows.Controls.Border]::PaddingProperty, (New-Object System.Windows.Thickness(4, 3, 8, 3)))
     $bdFactory.SetValue([System.Windows.Controls.Border]::BackgroundProperty, (New-Object System.Windows.TemplateBindingExtension([System.Windows.Controls.Control]::BackgroundProperty)))
     $bdFactory.SetValue([System.Windows.Controls.Border]::BorderBrushProperty, (New-Object System.Windows.TemplateBindingExtension([System.Windows.Controls.Control]::BorderBrushProperty)))
     $bdFactory.SetValue([System.Windows.Controls.Border]::BorderThicknessProperty, (New-Object System.Windows.TemplateBindingExtension([System.Windows.Controls.Control]::BorderThicknessProperty)))
@@ -1118,6 +1384,7 @@ function Render-EvoAgents {
     $btn.Add_Click({
       param($sender, $e)
       $script:selectedEvoAgent = [string]$sender.Tag
+      Save-HudPrefs
       Render-EvoAgents
       Refresh-EvoData $true
     })
@@ -1126,6 +1393,7 @@ function Render-EvoAgents {
 }
 
 function Render-EvoOverview($ov) {
+  $p = Get-CurPreset
   if (-not $ov -or -not $ov.ok) {
     $EvoScoreVal.Text = "--"
     $EvoScoreBadgeText.Text = "暂无库"
@@ -1142,7 +1410,42 @@ function Render-EvoOverview($ov) {
     $EvoDotBox.Visibility = "Collapsed"
   }
 
-  # 控熵总分顶卡
+  # 角色大圆头像 + 名称 + 岗位 + 能力标签 + 一句话边界（全配置驱动，零硬编码）
+  $EvoProfileAvatarHost.Children.Clear()
+  $bigAv = New-CircularAvatar ([string]$ov.avatar_path) ([string]$ov.agent_key) ([string]$ov.label) ([double]$p.avatarLg) $true
+  [void]$EvoProfileAvatarHost.Children.Add($bigAv)
+
+  $EvoProfileName.Text = [string]$ov.label
+  $EvoProfileRole.Text = if ($ov.role) { [string]$ov.role } else { "自进化观测专员" }
+
+  $EvoCapsHost.Children.Clear()
+  $caps = if ($ov.capabilities) { @($ov.capabilities) } else { @() }
+  $capIdx = 0
+  foreach ($cap in $caps) {
+    $capIdx += 1
+    $tagBd = New-Object System.Windows.Controls.Border
+    $tagBd.Background = Brush $theme.colors.capTagBg
+    $tagBd.BorderBrush = Brush $theme.colors.capTagBorder
+    $tagBd.BorderThickness = New-Object System.Windows.Thickness(1)
+    $tagBd.CornerRadius = New-Object System.Windows.CornerRadius(6)
+    $tagBd.Padding = New-Object System.Windows.Thickness(7, 2, 7, 2)
+    $tagBd.Margin = New-Object System.Windows.Thickness(0, 0, 5, 4)
+
+    $tagTxt = New-Object System.Windows.Controls.TextBlock
+    Set-Aid $tagTxt "FsjHud.Evo.Profile.Cap.$capIdx"
+    $tagTxt.Text = [string]$cap
+    $tagTxt.Foreground = Brush $theme.colors.accentGold
+    $tagTxt.FontFamily = $theme.metrics.fontFamily
+    $tagTxt.FontSize = Fs 10.2
+    $tagTxt.FontWeight = "SemiBold"
+    $tagBd.Child = $tagTxt
+    [void]$EvoCapsHost.Children.Add($tagBd)
+  }
+
+  $bnd = if ($ov.boundary) { [string]$ov.boundary } else { "暂无能力边界说明" }
+  $EvoProfileBoundary.Text = "边界：$bnd"
+
+  # 控熵总分与等级徽章
   $sc = [int]$ov.entropy_score
   $EvoScoreVal.Text = "$sc"
   if ($sc -ge 80) {
@@ -1158,15 +1461,15 @@ function Render-EvoOverview($ov) {
     $EvoScoreBadge.Background = Brush "#26D99B43"; $EvoScoreBadge.BorderBrush = Brush "#66D99B43"
     $EvoScoreBadgeText.Foreground = Brush $theme.colors.lightYellow; $EvoScoreBadgeText.Text = "待收敛"
   }
-  $diffTxt = if ($null -eq $ov.docs.reconcile_diff) { "只读模式" } elseif ($ov.docs.reconcile_diff -eq 0) { "0 差集 · 对齐" } else { "$($ov.docs.reconcile_diff) 差集待修" }
-  $EvoScoreSub.Text = "$diffTxt · v$($ov.schema_version)"
+  $diffTxt = if ($null -eq $ov.docs.reconcile_diff) { "只读模式" } elseif ($ov.docs.reconcile_diff -eq 0) { "0 差集对齐" } else { "$($ov.docs.reconcile_diff) 差集待修" }
+  $EvoScoreSub.Text = "SQLite · $diffTxt · v$($ov.schema_version)"
 
   # 2x2 指标卡
   $KpiSchemaVal.Text = "$($ov.schema_norm_pct)%"
-  $KpiSchemaSub.Text = "$($ov.tiers.total) 字段 · $($ov.tiers.deprecated) 废弃 · 均置信 $([Math]::Round($ov.avg_confidence * 100))%"
+  $KpiSchemaSub.Text = "$($ov.tiers.total) 字段 · $($ov.tiers.deprecated) 废弃 · 均置 $([Math]::Round($ov.avg_confidence * 100))%"
 
   $KpiStratVal.Text = ("{0:0.00} bit" -f [double]$ov.search_strategies.shannon_entropy)
-  $KpiStratSub.Text = "FTS $($ov.search_strategies.fts5) / 短词 $($ov.search_strategies.short_like) / SQL $($ov.search_strategies.l2_sql) / Dify $($ov.search_strategies.dify)"
+  $KpiStratSub.Text = "FTS $($ov.search_strategies.fts5) / 短 $($ov.search_strategies.short_like) / SQL $($ov.search_strategies.l2_sql) / Dify $($ov.search_strategies.dify)"
 
   $KpiCausalRej.Text = "$($ov.causal.rejected)"
   $KpiCausalTot.Text = " / $($ov.causal.total)"
@@ -1179,7 +1482,6 @@ function Render-EvoOverview($ov) {
   $KpiDocsSub.Text = if ($ov.docs.reconcile_diff -eq 0) { "0 差集 · 全部对齐" } elseif ($null -eq $ov.docs.reconcile_diff) { "已索引 $($ov.docs.verified) 篇" } else { "发现 $($ov.docs.reconcile_diff) 处差异" }
 
   # Schema 层级占比细条
-  $tTot = [Math]::Max(1, [int]$ov.tiers.total)
   $TierTitle.Text = "Schema 层级占比（共 $($ov.tiers.total) 字段）"
   $TierRight.Text = "同义映射 $($ov.aliases.total) 条"
   $TierCol1.Width = New-Object System.Windows.GridLength([Math]::Max(0.1, [double]$ov.tiers.l1), [System.Windows.GridUnitType]::Star)
@@ -1192,7 +1494,7 @@ function Render-EvoOverview($ov) {
   $hm = if ($ov.ts -and $ov.ts.Length -ge 16) { $ov.ts.Substring(11, 5) } else { (Get-Date -Format "HH:mm") }
   $EvoFooterTime.Text = "$hm 同步"
 
-  # 抽屉切页 A：Schema 字段与置信度（优先展示 L3 实验 + L2 业务 + 带映射/高频 L1）
+  # 抽屉切页 A：Schema 字段与置信度
   $EvoSchemaList.Children.Clear()
   $orderedFields = @($ov.fields | Sort-Object @{ Expression = { switch ($_.tier) { "L3_exp" { 0 } "L2_biz" { 1 } default { 2 } } } }, @{ Expression = { -$_.confidence } })
   foreach ($f in ($orderedFields | Select-Object -First 24)) {
@@ -1202,8 +1504,8 @@ function Render-EvoOverview($ov) {
     $row.Padding = New-Object System.Windows.Thickness(0, 5, 0, 5)
 
     $grid = New-Object System.Windows.Controls.Grid
-    $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = New-Object System.Windows.GridLength(170)
-    $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = New-Object System.Windows.GridLength(74)
+    $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = New-Object System.Windows.GridLength([double]$p.schemaC0)
+    $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = New-Object System.Windows.GridLength([double]$p.schemaC1)
     $c2 = New-Object System.Windows.Controls.ColumnDefinition; $c2.Width = New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star)
     [void]$grid.ColumnDefinitions.Add($c0); [void]$grid.ColumnDefinitions.Add($c1); [void]$grid.ColumnDefinitions.Add($c2)
 
@@ -1213,7 +1515,7 @@ function Render-EvoOverview($ov) {
     $nameTxt.ToolTip = "$($f.table_name).$($f.column_name) [$($f.tier) / $($f.origin)]$aliasTag"
     $nameTxt.Foreground = Brush $theme.colors.textPrimary
     $nameTxt.FontFamily = $theme.metrics.monoFamily
-    $nameTxt.FontSize = 10.5
+    $nameTxt.FontSize = Fs 10.2
     $nameTxt.Margin = New-Object System.Windows.Thickness(0, 0, 6, 0)
     $nameTxt.TextTrimming = "CharacterEllipsis"
     $nameTxt.VerticalAlignment = "Center"
@@ -1239,7 +1541,7 @@ function Render-EvoOverview($ov) {
     $pillTxt.Text = "$tierShort·$origShort"
     $pillTxt.Foreground = $pillFg
     $pillTxt.FontFamily = $theme.metrics.monoFamily
-    $pillTxt.FontSize = 9.5
+    $pillTxt.FontSize = Fs 9.3
     $pill.Child = $pillTxt
     [System.Windows.Controls.Grid]::SetColumn($pill, 1)
     [void]$grid.Children.Add($pill)
@@ -1250,14 +1552,15 @@ function Render-EvoOverview($ov) {
     $cRight.Orientation = "Horizontal"
     $cRight.HorizontalAlignment = "Right"
     $cRight.VerticalAlignment = "Center"
+    $barW = [Math]::Round(44.0 * [double]$p.scale)
     $barTrack = New-Object System.Windows.Controls.Border
-    $barTrack.Width = 44; $barTrack.Height = 4
+    $barTrack.Width = $barW; $barTrack.Height = 4
     $barTrack.CornerRadius = New-Object System.Windows.CornerRadius(2)
     $barTrack.Background = Brush "#1AF4EFE4"
     $barTrack.VerticalAlignment = "Center"
     $barTrack.Margin = New-Object System.Windows.Thickness(0, 0, 6, 0)
     $barFill = New-Object System.Windows.Controls.Border
-    $barFill.Width = [Math]::Max(3, [Math]::Round(44.0 * $confPct / 100.0))
+    $barFill.Width = [Math]::Max(3, [Math]::Round($barW * $confPct / 100.0))
     $barFill.Height = 4
     $barFill.CornerRadius = New-Object System.Windows.CornerRadius(2)
     $barFill.HorizontalAlignment = "Left"
@@ -1267,11 +1570,11 @@ function Render-EvoOverview($ov) {
     Set-Aid $nameTxt "FsjHud.Evo.SchemaField.$($f.table_name).$($f.column_name)"
     Set-Aid $pctTxt  "FsjHud.Evo.SchemaConf.$($f.table_name).$($f.column_name)"
     $pctTxt.Text = "$confPct%"
-    $pctTxt.Width = 32
+    $pctTxt.Width = [Math]::Round(34 * [double]$p.scale)
     $pctTxt.TextAlignment = "Right"
     $pctTxt.Foreground = $barColor
     $pctTxt.FontFamily = $theme.metrics.monoFamily
-    $pctTxt.FontSize = 10
+    $pctTxt.FontSize = Fs 9.8
     [void]$cRight.Children.Add($barTrack); [void]$cRight.Children.Add($pctTxt)
     [System.Windows.Controls.Grid]::SetColumn($cRight, 2)
     [void]$grid.Children.Add($cRight)
@@ -1287,7 +1590,7 @@ function Render-EvoOverview($ov) {
     $empty.Text = "（暂无因果链记录）"
     $empty.Foreground = Brush $theme.colors.textMuted
     $empty.FontFamily = $theme.metrics.fontFamily
-    $empty.FontSize = 11
+    $empty.FontSize = Fs 11
     [void]$EvoCausalList.Children.Add($empty)
   } else {
     $cIdx = 0
@@ -1314,7 +1617,7 @@ function Render-EvoOverview($ov) {
 
       $bt = New-Object System.Windows.Controls.TextBlock
       $bt.FontFamily = $theme.metrics.fontFamily
-      $bt.FontSize = 10
+      $bt.FontSize = Fs 10
       $bt.FontWeight = "SemiBold"
       if ($c.status -eq "rejected") {
         $badge.Background = Brush $theme.colors.badgeRefutedBg; $badge.BorderBrush = Brush $theme.colors.badgeRefutedBorder
@@ -1335,9 +1638,9 @@ function Render-EvoOverview($ov) {
       $body.Text = "$($c.source) → $($c.target)"
       $body.Foreground = Brush $theme.colors.textPrimary
       $body.FontFamily = $theme.metrics.fontFamily
-      $body.FontSize = 11
+      $body.FontSize = Fs 10.8
       $body.TextWrapping = "Wrap"
-      $body.LineHeight = 16
+      $body.LineHeight = [Math]::Round(16 * [double]$p.scale, 1)
       [void]$dp.Children.Add($body)
 
       $card.Child = $dp
@@ -1350,8 +1653,16 @@ function Refresh-EvoData([bool]$fresh = $false) {
   $q = "/api/mem/overview?agent=$($script:selectedEvoAgent)" + $(if ($fresh) { "&fresh=1" } else { "" })
   if ($isCapture) {
     $agRes = Invoke-ApiJsonSync "GET" "/api/mem/agents"
-    if ($agRes -and $agRes.agents) { $script:evoAgents = @($agRes.agents); Render-EvoAgents }
-    $ov = Invoke-ApiJsonSync "GET" $q
+    if ($agRes -and $agRes.agents) {
+      $script:evoAgents = @($agRes.agents)
+      if (-not ($script:evoAgents | Where-Object { [string]$_.id -eq $script:selectedEvoAgent })) {
+        $script:selectedEvoAgent = [string]$script:evoAgents[0].id
+      }
+      Render-EvoAgents
+      Update-HeaderBadge
+    }
+    $q2 = "/api/mem/overview?agent=$($script:selectedEvoAgent)&fresh=1"
+    $ov = Invoke-ApiJsonSync "GET" $q2
     Render-EvoOverview $ov
     return
   }
@@ -1362,11 +1673,15 @@ function Refresh-EvoData([bool]$fresh = $false) {
       param($agRes)
       if ($agRes -and $agRes.agents) {
         $newList = @($agRes.agents)
-        $newKey = (($newList | ForEach-Object { "$($_.id):$($_.label):$($_.exists)" }) -join "|")
+        $newKey = (($newList | ForEach-Object { "$($_.id):$($_.label):$($_.exists):$($_.avatar_exists):$($_.role)" }) -join "|")
         if ($newKey -ne $script:evoAgentsKey) {
           $script:evoAgents = $newList
           $script:evoAgentsKey = $newKey
+          if (-not ($newList | Where-Object { [string]$_.id -eq $script:selectedEvoAgent })) {
+            $script:selectedEvoAgent = [string]$newList[0].id
+          }
           Render-EvoAgents
+          Update-HeaderBadge
         }
       }
     }
@@ -1415,7 +1730,7 @@ function Open-LogDrawer($svc) {
     Snap-ToEdge $false $true
     return
   }
-  $portTag = if ($svc.port) { " $($svc.port)" } else { "" }
+  $portTag = if ($svc.port) { " :$($svc.port)" } else { "" }
   $LogTitle.Text = "▾ $(ShortDisplayName $svc)$portTag · 最近 20 行日志"
   Set-ColoredLogLines @("正在加载日志…")
   $FooterBar.Visibility = "Collapsed"; $LogDrawer.Visibility = "Visible"
@@ -1431,16 +1746,45 @@ function Open-LogDrawer($svc) {
   }.GetNewClosure()
 }
 
+function Render-CapsuleDots($data) {
+  $coreSvcs = @($data.services | Where-Object { -not $_.optional })
+  if ($coreSvcs.Count -eq 0) { $coreSvcs = @($data.services | Select-Object -First 5) }
+  $key = (($coreSvcs | ForEach-Object { "$($_.id):$($_.light)" }) -join "|")
+  if ($key -eq $script:capsuleDotsKey -and $CapsuleDotsHost.Children.Count -gt 0) { return }
+  $script:capsuleDotsKey = $key
+
+  $CapsuleDotsHost.Children.Clear()
+  foreach ($svc in $coreSvcs) {
+    $g = New-Object System.Windows.Controls.Grid
+    $g.Width = 15; $g.Height = 15
+    $g.Margin = New-Object System.Windows.Thickness(0, 0, 1, 0)
+    $g.ToolTip = "$(ShortDisplayName $svc) · $($svc.detail)"
+    $halo = New-Object System.Windows.Shapes.Ellipse
+    $halo.Width = 15; $halo.Height = 15
+    $halo.Fill = LightGlowBrush ([string]$svc.light)
+    $core = New-Object System.Windows.Shapes.Ellipse
+    $core.Width = 7; $core.Height = 7
+    $core.Fill = LightCoreBrush ([string]$svc.light)
+    [void]$g.Children.Add($halo)
+    [void]$g.Children.Add($core)
+    if (-not $isCapture) { Start-HaloAnimation $halo ([string]$svc.light) }
+    [void]$CapsuleDotsHost.Children.Add($g)
+  }
+}
+
 function Render-Rows($data) {
+  $p = Get-CurPreset
   $RowsHost.Children.Clear()
   foreach ($svc in $data.services) {
-    $light = [string]$svc.light
+    $light  = [string]$svc.light
     $isWarn = ($light -eq "yellow")
     $isErr  = ($light -eq "red")
+    $isGray = ($light -eq "gray")
     $isA2A  = ([string]$svc.kind -eq "a2a_bridge")
+    $isProc = ([string]$svc.kind -eq "process_service")
 
     $rowBorder = New-Object System.Windows.Controls.Border
-    $rowBorder.Height = [int]$theme.metrics.cardHeight
+    $rowBorder.Height = [double]$p.cardH
     $rowBorder.Background = if ($isErr) { Brush $theme.colors.rowErrBg } elseif ($isWarn) { Brush $theme.colors.rowWarnBg } else { Brush $theme.colors.rowBg }
     $rowBorder.BorderBrush = if ($isErr) { Brush $theme.colors.rowErrBorder } elseif ($isWarn) { Brush $theme.colors.rowWarnBorder } else { Brush $theme.colors.rowBorder }
     $rowBorder.BorderThickness = New-Object System.Windows.Thickness(1)
@@ -1465,6 +1809,8 @@ function Render-Rows($data) {
       $btnPrimary.Content = "重启"; $btnPrimary.Style = $win.FindResource($(if ($isErr) { "DangerBtn" } else { "HudBtn" }))
       $btnPrimary.Tag = @{ id = $svcId; action = "restart" }
     }
+    $btnPrimary.Height = [double]$p.btnH
+    $btnPrimary.FontSize = Fs 11.2
     $btnPrimary.Margin = New-Object System.Windows.Thickness(0, 0, 6, 0)
     $btnPrimary.Add_Click({
       param($sender, $e)
@@ -1483,6 +1829,8 @@ function Render-Rows($data) {
     Set-Aid $btnToggle "FsjHud.Guard.BtnToggle.$svcId"
     $btnToggle.Content = if ($svc.running) { "停" } else { "启" }
     $btnToggle.Style = $win.FindResource($(if ($svc.running) { "StopBtn" } else { "StartBtn" }))
+    $btnToggle.Height = [double]$p.btnH
+    $btnToggle.FontSize = Fs 11.2
     $btnToggle.ToolTip = if ($svc.running) { "手动停止（守护不强拉）" } else { "启动此服务" }
     $btnToggle.Margin = New-Object System.Windows.Thickness(0, 0, 6, 0)
     $btnToggle.Tag = @{ id = $svcId; action = $(if ($svc.running) { "stop" } else { "start" }) }
@@ -1501,6 +1849,8 @@ function Render-Rows($data) {
     $btnLog.Content = "日志"
     $isLogActive = ($script:openLogId -eq $svcId -and $LogDrawer.Visibility -eq "Visible")
     $btnLog.Style = $win.FindResource($(if ($isLogActive) { "LogActiveBtn" } else { "HudBtn" }))
+    $btnLog.Height = [double]$p.btnH
+    $btnLog.FontSize = Fs 11.2
     $btnLog.Tag = $svc
     $btnLog.Add_Click({ param($sender, $e); Open-LogDrawer $sender.Tag })
 
@@ -1521,8 +1871,10 @@ function Render-Rows($data) {
     $titleRow = New-Object System.Windows.Controls.StackPanel; $titleRow.Orientation = "Horizontal"; $titleRow.VerticalAlignment = "Center"
     $tName = New-Object System.Windows.Controls.TextBlock
     Set-Aid $tName "FsjHud.Guard.SvcName.$svcId"
-    $tName.Text = ShortDisplayName $svc; $tName.Foreground = Brush $theme.colors.textPrimary; $tName.FontFamily = $theme.metrics.fontFamily
-    $tName.FontSize = 13; $tName.FontWeight = "SemiBold"; $tName.VerticalAlignment = "Center"
+    $tName.Text = ShortDisplayName $svc
+    $tName.Foreground = if ($isGray) { Brush $theme.colors.textSecondary } else { Brush $theme.colors.textPrimary }
+    $tName.FontFamily = $theme.metrics.fontFamily
+    $tName.FontSize = Fs 12.8; $tName.FontWeight = "SemiBold"; $tName.VerticalAlignment = "Center"
     [void]$titleRow.Children.Add($tName)
 
     $a2aInfo = if ($svc.extra) { $svc.extra } else { $svc.a2a }
@@ -1536,21 +1888,32 @@ function Render-Rows($data) {
       $qTxt = New-Object System.Windows.Controls.TextBlock
       $qTxt.Text = "$($a2aInfo.llm_calls)/$($a2aInfo.max_daily_calls)"
       $qTxt.Foreground = if ($isWarn) { Brush $theme.colors.lightYellow } else { Brush $theme.colors.accentGold }
-      $qTxt.FontFamily = $theme.metrics.monoFamily; $qTxt.FontSize = 10; $qTxt.FontWeight = "SemiBold"
+      $qTxt.FontFamily = $theme.metrics.monoFamily; $qTxt.FontSize = Fs 9.8; $qTxt.FontWeight = "SemiBold"
       $qBadge.Child = $qTxt; [void]$titleRow.Children.Add($qBadge)
+    } elseif ($svc.optional) {
+      $optBadge = New-Object System.Windows.Controls.Border
+      $optBadge.CornerRadius = New-Object System.Windows.CornerRadius(6); $optBadge.Padding = New-Object System.Windows.Thickness(5, 1, 5, 1)
+      $optBadge.Margin = New-Object System.Windows.Thickness(6, 0, 0, 0); $optBadge.VerticalAlignment = "Center"
+      $optBadge.Background = Brush "#14F4EFE4"; $optBadge.BorderBrush = Brush "#24F4EFE4"; $optBadge.BorderThickness = New-Object System.Windows.Thickness(1)
+      $optTxt = New-Object System.Windows.Controls.TextBlock
+      $optTxt.Text = "按需"; $optTxt.Foreground = Brush $theme.colors.textMuted; $optTxt.FontFamily = $theme.metrics.fontFamily; $optTxt.FontSize = Fs 9.2
+      $optBadge.Child = $optTxt; [void]$titleRow.Children.Add($optBadge)
     }
 
     $subRow = New-Object System.Windows.Controls.StackPanel
     $subRow.Orientation = "Horizontal"; $subRow.VerticalAlignment = "Center"; $subRow.Margin = New-Object System.Windows.Thickness(0, 2, 0, 0)
-    $prefix = if ($svc.port) { ":$($svc.port)" } else { "bridge" }
+    $prefix = if ($svc.port) { ":$($svc.port)" } elseif ($isProc) { "proc" } else { "bridge" }
     $tPre = New-Object System.Windows.Controls.TextBlock
-    $tPre.Text = "$prefix · "; $tPre.Foreground = Brush $theme.colors.textMuted; $tPre.FontFamily = $theme.metrics.monoFamily; $tPre.FontSize = 11; $tPre.VerticalAlignment = "Center"
+    $tPre.Text = "$prefix · "; $tPre.Foreground = Brush $theme.colors.textMuted; $tPre.FontFamily = $theme.metrics.monoFamily; $tPre.FontSize = Fs 10.6; $tPre.VerticalAlignment = "Center"
     [void]$subRow.Children.Add($tPre)
 
-    $tStat = New-Object System.Windows.Controls.TextBlock; $tStat.FontSize = 11; $tStat.VerticalAlignment = "Center"
+    $tStat = New-Object System.Windows.Controls.TextBlock; $tStat.FontSize = Fs 10.6; $tStat.VerticalAlignment = "Center"
     if ($isErr) {
       $tStat.Text = if ($svc.manual_stopped) { "已手动停止" } else { "已退出" }
       $tStat.Foreground = Brush $theme.colors.textErrSoft; $tStat.FontFamily = $theme.metrics.fontFamily
+    } elseif ($isGray) {
+      $tStat.Text = "按需未启"
+      $tStat.Foreground = Brush $theme.colors.textMuted; $tStat.FontFamily = $theme.metrics.fontFamily
     } elseif ($isA2A -and $isWarn) {
       $tStat.Text = if ($a2aInfo -and $a2aInfo.daily_exhausted) { "今日唤醒上限" } else { "触发熔断" }
       $tStat.Foreground = Brush $theme.colors.lightYellow; $tStat.FontFamily = $theme.metrics.fontFamily
@@ -1567,7 +1930,7 @@ function Render-Rows($data) {
 }
 
 function Get-RenderKey($data) {
-  $parts = @($script:openLogId, [string]$LogDrawer.Visibility)
+  $parts = @($script:openLogId, [string]$LogDrawer.Visibility, $script:fontSizeKey)
   foreach ($s in $data.services) {
     $a = if ($s.extra) { $s.extra } else { $s.a2a }
     $calls = if ($a) { "$($a.llm_calls)/$($a.max_daily_calls)/$($a.broken_count)" } else { "" }
@@ -1581,14 +1944,7 @@ function Apply-StatusData($data) {
   $newKey = Get-RenderKey $data
   $changed = ($newKey -ne $script:lastRenderKey)
 
-  for ($i = 0; $i -lt 4; $i++) {
-    if ($i -lt $data.services.Count) {
-      $svc = $data.services[$i]
-      $Dots[$i].Fill = LightCoreBrush $svc.light
-      $Halos[$i].Fill = LightGlowBrush $svc.light
-      if (-not $isCapture -and $changed) { Start-HaloAnimation $Halos[$i] $svc.light }
-    }
-  }
+  Render-CapsuleDots $data
   $CapsuleQuota.Text = [string]$data.summary.a2a_wake_text
   $CapsuleQuota.Foreground = if ($data.summary.a2a_broken_count -gt 0 -or $data.summary.warning -gt 0) { Brush $theme.colors.lightYellow } else { Brush $theme.colors.accentGold }
 
@@ -1618,7 +1974,6 @@ function Refresh-Status([bool]$fresh = $false) {
     $script:statusInFlight = $false
     if (-not $data) {
       $CapsuleQuota.Text = "离线"; $CapsuleQuota.Foreground = Brush $theme.colors.lightRed
-      for ($i = 0; $i -lt 4; $i++) { $Dots[$i].Fill = Brush $theme.colors.lightRed; $Halos[$i].Fill = Brush $theme.colors.lightRedGlow }
       return
     }
     Apply-StatusData $data
@@ -1630,7 +1985,7 @@ function Toggle-Panel {
   if ($CapsuleBorder.Visibility -eq "Visible") {
     $CapsuleBorder.Visibility = "Collapsed"
     $PanelBorder.Visibility = "Visible"
-    Set-ActiveMode $script:activeMode
+    Set-ActiveMode $script:activeMode $false
   } else {
     $LogDrawer.Visibility = "Collapsed"; $FooterBar.Visibility = "Visible"; $script:openLogId = $null
     $EvoDrawer.Visibility = "Collapsed"; $EvoFooterBar.Visibility = "Visible"
@@ -1642,8 +1997,13 @@ function Toggle-Panel {
 }
 
 # 交互事件绑定
-$TabGuard.Add_Click({ Set-ActiveMode "guard" })
-$TabEvo.Add_Click({ Set-ActiveMode "evo" })
+$TabGuard.Add_Click({ Set-ActiveMode "guard" $true })
+$TabEvo.Add_Click({ Set-ActiveMode "evo" $true })
+$BtnFontSize.Add_Click({
+  $idx = [Array]::IndexOf($script:fontOrder, $script:fontSizeKey)
+  $nextKey = $script:fontOrder[($idx + 1) % $script:fontOrder.Count]
+  Apply-FontScale $nextKey $true
+})
 $EvoTabSchema.Add_Click({ Set-EvoDrawerTab "schema" })
 $EvoTabCausal.Add_Click({ Set-EvoDrawerTab "causal" })
 $KpiCardSchema.Add_MouseLeftButtonDown({ Open-EvoDrawer "schema" })
@@ -1657,7 +2017,7 @@ $BtnCloseEvoDrawer.Add_Click({
 $miExpand.Add_Click({ Toggle-Panel })
 $miSwitch.Add_Click({
   if ($CapsuleBorder.Visibility -eq "Visible") { Toggle-Panel }
-  Set-ActiveMode $(if ($script:activeMode -eq "guard") { "evo" } else { "guard" })
+  Set-ActiveMode $(if ($script:activeMode -eq "guard") { "evo" } else { "guard" }) $true
 })
 $miRefresh.Add_Click({ Refresh-Status $true; Refresh-EvoData $true })
 $miExit.Add_Click({ $win.Close() })
@@ -1675,7 +2035,8 @@ $BtnCloseLog.Add_Click({
 })
 $BtnCopyLog.Add_Click({ if ($script:rawLogCache) { try { [System.Windows.Clipboard]::SetText($script:rawLogCache) } catch {} } })
 
-Set-ActiveMode "guard"
+Apply-FontScale $script:fontSizeKey $false
+Set-ActiveMode $script:activeMode $false
 Set-EvoDrawerTab "schema"
 
 function Save-VisualPng([System.Windows.UIElement]$el, [string]$outPath) {
@@ -1709,26 +2070,26 @@ if ($isCapture) {
     }
     if ($CaptureExpanded -ne "") {
       $CapsuleBorder.Visibility = "Collapsed"; $PanelBorder.Visibility = "Visible"
-      Set-ActiveMode "guard"
+      Set-ActiveMode "guard" $false
       $LogDrawer.Visibility = "Collapsed"; $FooterBar.Visibility = "Visible"
       Save-VisualPng $PanelBorder $CaptureExpanded
     }
     if ($CaptureEvoMain -ne "") {
       $CapsuleBorder.Visibility = "Collapsed"; $PanelBorder.Visibility = "Visible"
-      Set-ActiveMode "evo"
+      Set-ActiveMode "evo" $false
       $EvoDrawer.Visibility = "Collapsed"; $EvoFooterBar.Visibility = "Visible"
       Save-VisualPng $PanelBorder $CaptureEvoMain
     }
     if ($CaptureEvoSchema -ne "") {
       $CapsuleBorder.Visibility = "Collapsed"; $PanelBorder.Visibility = "Visible"
-      Set-ActiveMode "evo"
+      Set-ActiveMode "evo" $false
       Set-EvoDrawerTab "schema"
       $EvoFooterBar.Visibility = "Collapsed"; $EvoDrawer.Visibility = "Visible"
       Save-VisualPng $PanelBorder $CaptureEvoSchema
     }
     if ($CaptureEvoCausal -ne "") {
       $CapsuleBorder.Visibility = "Collapsed"; $PanelBorder.Visibility = "Visible"
-      Set-ActiveMode "evo"
+      Set-ActiveMode "evo" $false
       Set-EvoDrawerTab "causal"
       $EvoFooterBar.Visibility = "Collapsed"; $EvoDrawer.Visibility = "Visible"
       Save-VisualPng $PanelBorder $CaptureEvoCausal

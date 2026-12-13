@@ -1,5 +1,5 @@
 {
-  "version": "1.0.0",
+  "version": "1.1.0",
   "runtimeDir": "C:/temp/fsj-logs/svc",
   "apiPort": 8799,
   "pollIntervalMs": 3000,
@@ -14,11 +14,11 @@
       "pidFile": "C:/temp/fsj-logs/a2a-bridge/win-main.pid",
       "logFile": "C:/temp/fsj-logs/a2a-bridge/win-main.log",
       "bridgeDb": "C:/temp/fsj-logs/a2a-bridge/win-main-bridge.db",
-      "memDb": "D:/Item/fsj4/agents/108/052·xiaofeng/workspace/project/mem-pilot-061/memory.db",
+      "memDb": "D:/Item/fsj4/agents/108/052·xiaofeng/workspace/memory/memory.db",
       "maxTurns": 6,
       "maxDailyCalls": 30,
       "autoRestart": true,
-      "description": "零轮询 SSE 跨信箱事件唤醒桥（含三道防烧钱硬熔断）"
+      "description": "零轮询 SSE 跨信箱事件唤醒桥（常驻自愈，含三道防烧钱硬熔断）"
     },
     {
       "id": "dac-web",
@@ -32,7 +32,7 @@
       "startArgs": ["/c", "D:\\Item\\dongcheng-ai-community\\scripts\\dac-web-bg.cmd"],
       "cwd": "D:/Item/dongcheng-ai-community/apps/web",
       "autoRestart": true,
-      "description": "Next.js 生产前端（本机 :3000 / 公网 100000whys.cn）"
+      "description": "Next.js 生产前端（常驻自愈，本机 :3000 / 公网 100000whys.cn）"
     },
     {
       "id": "dac-api",
@@ -46,7 +46,7 @@
       "startArgs": ["/c", "D:\\Item\\dongcheng-ai-community\\scripts\\dac-server-bg.cmd"],
       "cwd": "D:/Item/dongcheng-ai-community",
       "autoRestart": true,
-      "description": "Fastify 业务与 SQLite 账本后端（:8790）"
+      "description": "Fastify 业务与 SQLite 账本后端（常驻自愈，:8790）"
     },
     {
       "id": "chrome-cdp",
@@ -67,21 +67,82 @@
       ],
       "cwd": "C:/Program Files/Google/Chrome/Application",
       "autoRestart": true,
-      "description": "独立 CDP Chrome 9222 窗口（供 /web-chatgpt 双向读写）"
+      "description": "独立 CDP Chrome 9222 窗口（常驻自愈，供 /web-chatgpt 双向读写）"
+    },
+    {
+      "id": "ego-browser",
+      "label": "Ego 浏览器服务",
+      "shortLabel": "EGO",
+      "kind": "process_service",
+      "port": null,
+      "processName": "ego.exe",
+      "cmdMatch": "startup-ego-browser-service",
+      "logFile": "C:/temp/fsj-logs/svc/ego-browser.log",
+      "startCmd": "C:/Users/99739/AppData/Local/Citro Labs/ego lite/Application/ego.exe",
+      "startArgs": ["--startup-ego-browser-service"],
+      "cwd": "C:/Users/99739/AppData/Local/Citro Labs/ego lite/Application",
+      "autoRestart": false,
+      "optional": false,
+      "description": "全队共享 ego-browser 常驻服务（面板实时监控＋手动启停；GUI 应用防弹窗打断暂不自动强拉）"
+    },
+    {
+      "id": "world-tree-editor",
+      "label": "世界树编辑器",
+      "shortLabel": "TREE",
+      "kind": "tcp_service",
+      "port": 8330,
+      "httpCheckPath": "/",
+      "logFile": "C:/temp/fsj-logs/svc/world-tree-editor.log",
+      "redirectLog": true,
+      "startCmd": "node",
+      "startArgs": [
+        "D:/Item/fsj-cli/server.mjs",
+        "8330",
+        "D:/Item/fsj-cli/workspace",
+        "D:/Item/fsj4"
+      ],
+      "cwd": "D:/Item/fsj-cli",
+      "autoRestart": false,
+      "optional": true,
+      "description": "世界树 WTL 多树可视化编辑器（按需启停，:8330，未启亮灰灯不报红）"
     }
   ],
   "memAgents": [
     {
-      "id": "061",
-      "label": "061 令狐霜",
-      "role": "视觉与动效席",
-      "dbPath": "D:/Item/fsj4/agents/108/061·linghushuang/workspace/memory/memory.db"
-    },
-    {
       "id": "001",
       "label": "001 祈景宗",
       "role": "全员协作总调",
-      "dbPath": "D:/Item/fsj4/agents/108/001·jingjingzong/workspace/memory/memory.db"
+      "dbPath": "D:/Item/fsj4/agents/108/001·jingjingzong/workspace/memory/memory.db",
+      "avatar": "assets/avatars/001.png",
+      "capabilities": ["全员调度", "用人验收", "边界校准", "化学反应"],
+      "boundary": "统筹派工与质量验收，懂每人擅长边界，不越位替专员干活"
+    },
+    {
+      "id": "004",
+      "label": "004 公孙睿",
+      "role": "张良位 · 制度与秩序",
+      "dbPath": "D:/Item/fsj4/agents/108/004·gongsunrui/workspace/memory/memory.db",
+      "avatar": "assets/avatars/004.png",
+      "capabilities": ["规则起草", "正身审计", "矛盾排查", "世界树法度"],
+      "boundary": "把关制度口径、正身一致性与规则执行半径，不越位代批定案"
+    },
+    {
+      "id": "052",
+      "label": "052 慕容风",
+      "role": "技术总监",
+      "dbPath": "D:/Item/fsj4/agents/108/052·xiaofeng/workspace/memory/memory.db",
+      "avatar": "assets/avatars/052.png",
+      "capabilities": ["全栈工程", "系统守护", "CLI基建", "架构落地"],
+      "boundary": "主理 fsj-cli、社区站点与进程守护研发及上线门禁，不动理念定案与他户私库"
+    },
+    {
+      "id": "061",
+      "label": "061 令狐霜",
+      "role": "视觉与动效席",
+      "dbPath": "D:/Item/fsj4/agents/108/061·linghushuang/workspace/memory/memory.db",
+      "avatar": "assets/avatars/061.png",
+      "capabilities": ["视觉审美", "Figma精排", "动画生成", "3D场景"],
+      "boundary": "负责高审美视觉、动效与 3D 场景包产出，社区代码仓库只读不越界改站点"
     }
   ]
 }

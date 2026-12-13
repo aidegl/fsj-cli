@@ -1,7 +1,7 @@
-# FSJ 守护悬浮小条 WPF `AutomationId` 契约表（v2）
+# FSJ 守护悬浮小条 WPF `AutomationId` 契约表（v3）
 
 > 维护人：052 慕容风（开发线 shift-left 埋点）｜消费方：043 钱慧晴（网页/桌面测试）｜对应脚本：[scripts/fsj-svc-tray.ps1](../scripts/fsj-svc-tray.ps1)
-> 生效版本：`fsj-cli` v2 双模悬浮条（守护 | 进化），支持 .NET 原生 `UIAutomationClient` 与 `FlaUI` 零依赖定位。
+> 生效版本：`fsj-cli` v3 双模悬浮条（守护 6 服务＋按需灰灯 | 进化四席圆头像＋能力边界卡＋S/M/L/XL 四档字号持久化），支持 .NET 原生 `UIAutomationClient` 与 `FlaUI` 零依赖定位。
 
 ## 一、窗口定位约定
 
@@ -18,7 +18,8 @@
 | 收起态胶囊 | `FsjHud.Capsule.Quota` | TextBlock | A2A 今日唤醒配额文本（如 `1/30` / `离线`） |
 | 展开态顶栏 | `FsjHud.Header.TabGuard` | Button | 切换至「守护」视图（支持 UIA `InvokePattern`） |
 | 展开态顶栏 | `FsjHud.Header.TabEvo` | Button | 切换至「进化」视图（支持 UIA `InvokePattern`） |
-| 展开态顶栏 | `FsjHud.Header.Badge` | TextBlock | 模式状态徽章（`• 4/4 在线` / `• M2 运行中`） |
+| 展开态顶栏 | `FsjHud.Header.Badge` | TextBlock | 模式状态徽章（`• 5/5 在线` / `• 4 席观测`） |
+| 展开态顶栏 | `FsjHud.Header.BtnFontSize` | Button | 四档字号循环切换（`字S` / `字M` / `字L` / `字XL`，持久化至 `C:\temp\fsj-logs\svc\hud-prefs.json`） |
 | 展开态顶栏 | `FsjHud.Header.BtnCollapse` | Button | 收起为桌面胶囊（`—`） |
 | 展开态顶栏 | `FsjHud.Header.BtnClose` | Button | 关闭悬浮条（`×`，不影响后台服务） |
 | 守护视图 | `FsjHud.Guard.FooterTime` | TextBlock | 最近巡检时间（`HH:mm 巡检`） |
@@ -26,6 +27,9 @@
 | 守护日志抽屉 | `FsjHud.Guard.LogText` | TextBlock | 日志正文 |
 | 守护日志抽屉 | `FsjHud.Guard.BtnCopyLog` | Button | 复制日志 |
 | 守护日志抽屉 | `FsjHud.Guard.BtnCloseLog` | Button | 收起日志抽屉 |
+| 进化角色主卡 | `FsjHud.Evo.Profile.Name` | TextBlock | 角色名（如 `052 慕容风`） |
+| 进化角色主卡 | `FsjHud.Evo.Profile.Role` | TextBlock | 角色定位副标（如 `技术总监`） |
+| 进化角色主卡 | `FsjHud.Evo.Profile.Boundary` | TextBlock | 一句话能力边界（`边界：...`） |
 | 进化顶卡 | `FsjHud.Evo.ScoreVal` | TextBlock | 控熵总分数值（如 `71` / `82`） |
 | 进化顶卡 | `FsjHud.Evo.ScoreBadge` | TextBlock | 等级徽章（`稳态 · 优` / `进化 · 良` / `待收敛`） |
 | 进化顶卡 | `FsjHud.Evo.ScoreSub` | TextBlock | 对账与 Schema 版本（如 `0 差集 · 对齐 · v2.0.0`） |
@@ -49,7 +53,8 @@
 | 守护主按钮 | `FsjHud.Guard.BtnPrimary.<svcId>` | Button | `FsjHud.Guard.BtnPrimary.a2a-bridge`（重启 / 重置熔断） |
 | 守护启停按钮 | `FsjHud.Guard.BtnToggle.<svcId>` | Button | `FsjHud.Guard.BtnToggle.dac-api`（停 / 启） |
 | 守护日志按钮 | `FsjHud.Guard.BtnLog.<svcId>` | Button | `FsjHud.Guard.BtnLog.chrome-cdp` |
-| 进化 Agent 药丸 | `FsjHud.Evo.AgentPill.<agentId>` | Button | `FsjHud.Evo.AgentPill.061`、`FsjHud.Evo.AgentPill.001` |
+| 进化 Agent 药丸 | `FsjHud.Evo.AgentPill.<agentId>` | Button | `FsjHud.Evo.AgentPill.001`、`004`、`052`、`061` |
+| 进化能力标签 | `FsjHud.Evo.Profile.Cap.<1-based-index>` | TextBlock | `FsjHud.Evo.Profile.Cap.1`（角色能力短标签，配置驱动） |
 | Schema 字段名 | `FsjHud.Evo.SchemaField.<table>.<col>` | TextBlock | `FsjHud.Evo.SchemaField.mj_jobs.exp_lighting_mood` |
 | Schema 置信度 | `FsjHud.Evo.SchemaConf.<table>.<col>` | TextBlock | `FsjHud.Evo.SchemaConf.mj_jobs.exp_lighting_mood` |
 | 因果链标签 | `FsjHud.Evo.CausalBadge.<1-based-index>` | TextBlock | `FsjHud.Evo.CausalBadge.1`（证伪 / 验证 / 假设） |
