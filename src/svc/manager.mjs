@@ -71,15 +71,18 @@ export function batchInspectWindowsPids({ ports = [], pids = [], processProbes =
   const cleanProbes = (processProbes || []).filter((p) => p && p.id && p.processName);
   if (!cleanPorts.length && !cleanPids.length && !cleanProbes.length) return Promise.resolve(result);
 
+  // 合并为单次 WMI 查询（只取 3 个字段），避免每多登记一个 process_service 就多跑一轮 ~1s 的全字段 CIM 扫描撞超时
+  const uniqueProcNames = [...new Set(cleanProbes.map((pr) => String(pr.processName).replace(/'/g, "''")))];
   const probeBlock = cleanProbes.length
-    ? cleanProbes
+    ? `$allProcs = @(Get-CimInstance Win32_Process -Filter "${uniqueProcNames.map((n) => `Name='${n}'`).join(' OR ')}" -Property ProcessId,Name,CommandLine)\n` +
+      cleanProbes
         .map((pr) => {
           const safeId = String(pr.id).replace(/'/g, "''");
           const safeName = String(pr.processName).replace(/'/g, "''");
           const safeMatch = String(pr.cmdMatch || '').replace(/'/g, "''");
           return `
-$matched = Get-CimInstance Win32_Process -Filter "Name='${safeName}'" | Where-Object {
-  (-not $_.CommandLine -or $_.CommandLine -notlike '*--type=*') ${safeMatch ? `-and $_.CommandLine -like '*${safeMatch}*'` : ''}
+$matched = $allProcs | Where-Object {
+  $_.Name -ieq '${safeName}' -and (-not $_.CommandLine -or $_.CommandLine -notlike '*--type=*') ${safeMatch ? `-and $_.CommandLine -like '*${safeMatch}*'` : ''}
 } | Select-Object -First 1
 if ($matched) {
   $procProbeMap['${safeId}'] = [int]$matched.ProcessId
@@ -96,11 +99,15 @@ $procProbeMap = @{}
 $pidSet = New-Object System.Collections.Generic.HashSet[int]
 ${cleanPids.length ? `${cleanPids.join(',')} | ForEach-Object { [void]$pidSet.Add([int]$_) }` : ''}
 ${cleanPorts.length ? `
-$conns = Get-NetTCPConnection -State Listen -LocalPort ${cleanPorts.join(',')}
-foreach ($c in $conns) {
-  if ($c.OwningProcess -gt 0 -and -not $portMap.ContainsKey([string]$c.LocalPort)) {
-    $portMap[[string]$c.LocalPort] = [int]$c.OwningProcess
-    [void]$pidSet.Add([int]$c.OwningProcess)
+$wantPorts = @(${cleanPorts.join(',')})
+foreach ($line in (netstat -ano)) {
+  if ($line -match '^\\s*TCP\\s+\\S+:(\\d+)\\s+(?:0\\.0\\.0\\.0:0|\\[::\\]:0)\\s+\\S+\\s+(\\d+)\\s*$') {
+    $pt = [int]$Matches[1]
+    $op = [int]$Matches[2]
+    if (($wantPorts -contains $pt) -and $op -gt 0 -and -not $portMap.ContainsKey([string]$pt)) {
+      $portMap[[string]$pt] = $op
+      [void]$pidSet.Add($op)
+    }
   }
 }
 ` : ''}
@@ -120,7 +127,7 @@ foreach ($p in $pidSet) {
     execFile(
       'powershell',
       ['-NoProfile', '-Command', psScript],
-      { encoding: 'utf8', timeout: 5000, windowsHide: true },
+      { encoding: 'utf8', timeout: 12000, windowsHide: true },
       (err, stdout) => {
         if (!err && stdout) {
           try {
