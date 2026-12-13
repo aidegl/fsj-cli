@@ -159,81 +159,106 @@ if (-not $isCapture) {
   if (-not $createdNew) { exit 0 }
 }
 
-# 061 令狐霜 v2/v3「东方克制暗色微磨砂」守护 + 进化观测双模令牌
+# 061 令狐霜 v3.1「高对比锐利版（96 DPI 实机纠偏）」守护 + 进化观测双模令牌
 $theme = @{
   colors = @{
-    capsuleBg           = "#EB151922"
-    capsuleHoverBg      = "#F21B212D"
-    capsuleBorder       = "#24F4EFE4"
-    capsuleHoverBorder  = "#6BC49776"
-    panelBg             = "#F0151922"
-    panelBorder         = "#21F4EFE4"
-    headerBg            = "#08F4EFE4"
-    divider             = "#12F4EFE4"
-    rowBg               = "#0CF4EFE4"
-    rowBorder           = "#14F4EFE4"
-    rowWarnBg           = "#12D99B43"
-    rowWarnBorder       = "#47D99B43"
-    rowErrBg            = "#17CF5B4E"
-    rowErrBorder        = "#52CF5B4E"
-    logBg               = "#F20D1017"
-    textPrimary         = "#FFF4EFE4"
-    textSecondary       = "#FFA8A298"
-    textMuted           = "#FF706B63"
-    textErrSoft         = "#FFE38B81"
-    accentGold          = "#FFC49776"
-    btnBg               = "#0EF4EFE4"
-    btnHover            = "#1CF4EFE4"
-    btnGoldBg           = "#33C49776"
-    btnGoldBorder       = "#A6C49776"
-    btnDangerBg         = "#3DCF5B4E"
-    btnDangerHover      = "#61CF5B4E"
-    lightGreen          = "#FF3FA88E"
-    lightGreenGlow      = "#3D3FA88E"
-    lightYellow         = "#FFD99B43"
-    lightYellowGlow     = "#42D99B43"
-    lightRed            = "#FFCF5B4E"
-    lightRedGlow        = "#47CF5B4E"
-    lightGray           = "#FF6E6A63"
-    evoDot              = "#FFC49776"
-    evoDotGlow          = "#47C49776"
-    tabTrackBg          = "#0AF4EFE4"
-    tabTrackBorder      = "#1AF4EFE4"
-    tabActiveBg         = "#2EC49776"
-    tabActiveBorder     = "#7AC49776"
-    pillSelectedBg      = "#24C49776"
-    pillSelectedBorder  = "#99C49776"
-    scoreCardBorder     = "#3DC49776"
-    tierL1Bar           = "#FF3FA88E"
-    tierL2Bar           = "#FFC49776"
-    tierL3Bar           = "#FFD99B43"
-    confHighBar         = "#FF3FA88E"
-    confMidBar          = "#FFD99B43"
-    confLowBar          = "#FFCF5B4E"
-    badgeRefutedBg      = "#2ECF5B4E"
-    badgeRefutedBorder  = "#9ECF5B4E"
-    badgeVerifiedBg     = "#293FA88E"
-    badgeVerifiedBorder = "#9E3FA88E"
-    capTagBg            = "#1AC49776"
-    capTagBorder        = "#4DC49776"
+    capsuleBg           = "#FA11151E"
+    capsuleHoverBg      = "#FC19202E"
+    capsuleBorder       = "#38F8F5EE"
+    capsuleHoverBorder  = "#9EEAC49B"
+    panelBg             = "#FC11151E"
+    panelBorder         = "#38F8F5EE"
+    headerBg            = "#FF161C28"
+    divider             = "#24F8F5EE"
+    rowBg               = "#FF1B212E"
+    rowBorder           = "#2BF8F5EE"
+    rowWarnBg           = "#FF25221B"
+    rowWarnBorder       = "#7AF4BE62"
+    rowErrBg            = "#FF271B1E"
+    rowErrBorder        = "#80F28073"
+    logBg               = "#FF0B0E14"
+    textPrimary         = "#FFF8F5EE"
+    textSecondary       = "#FFD8D3C8"
+    textMuted           = "#FFABA69C"
+    textErrSoft         = "#FFFFA59A"
+    accentGold          = "#FFEAC49B"
+    btnBg               = "#FF232A3A"
+    btnHover            = "#FF2E374B"
+    btnGoldBg           = "#40EAC49B"
+    btnGoldBorder       = "#B8EAC49B"
+    btnDangerBg         = "#47F28073"
+    btnDangerHover      = "#6BF28073"
+    lightGreen          = "#FF52D4B0"
+    lightGreenGlow      = "#4752D4B0"
+    lightYellow         = "#FFF4BE62"
+    lightYellowGlow     = "#4DF4BE62"
+    lightRed            = "#FFF28073"
+    lightRedGlow        = "#52F28073"
+    lightGray           = "#FF8C877E"
+    evoDot              = "#FFEAC49B"
+    evoDotGlow          = "#52EAC49B"
+    tabTrackBg          = "#FF0B0E14"
+    tabTrackBorder      = "#29F8F5EE"
+    tabActiveBg         = "#3DEAC49B"
+    tabActiveBorder     = "#A6EAC49B"
+    pillSelectedBg      = "#FF2B2622"
+    pillSelectedBorder  = "#D9EAC49B"
+    scoreCardBorder     = "#73EAC49B"
+    tierL1Bar           = "#FF52D4B0"
+    tierL2Bar           = "#FFEAC49B"
+    tierL3Bar           = "#FFF4BE62"
+    confHighBar         = "#FF52D4B0"
+    confMidBar          = "#FFF4BE62"
+    confLowBar          = "#FFF28073"
+    badgeRefutedBg      = "#38F28073"
+    badgeRefutedBorder  = "#B8F28073"
+    badgeVerifiedBg     = "#3352D4B0"
+    badgeVerifiedBorder = "#B352D4B0"
+    capTagBg            = "#FF262E3F"
+    capTagBorder        = "#42F8F5EE"
+    capTagText          = "#FFF8F5EE"
+    avatarRingSelected  = "#FFEAC49B"
+    avatarRingGlow      = "#3DEAC49B"
+    avatarRingIdle      = "#57F8F5EE"
+    boundaryBar         = "#B8EAC49B"
+    avatarDiscIn        = "#FF4B5570"
+    avatarDiscOut       = "#FF1E2432"
   }
   metrics = @{
-    capsuleWidth       = 204
-    capsuleHeight      = 36
-    capsuleRadius      = 18
+    capsuleWidth       = 214
+    capsuleHeight      = 40
+    capsuleRadius      = 20
     dotSize            = 8
     evoDotSize         = 5
-    panelWidth         = 396
+    panelWidth         = 460
     panelRadius        = 14
-    cardHeight         = 60
+    cardHeight         = 68
     cardRadius         = 10
-    drawerHeight       = 235
+    drawerHeight       = 272
     drawerBottomRadius = 13
     edgeGap            = 12
-    fontFamily         = "Noto Sans SC, Microsoft YaHei UI"
-    serifFamily        = "Noto Serif SC, SimSun"
-    monoFamily         = "JetBrains Mono, Cascadia Mono, Consolas"
+    fontFamily         = "Microsoft YaHei UI, Segoe UI, Noto Sans SC"
+    serifFamily        = "SimSun, Microsoft YaHei UI"
+    monoFamily         = "Consolas, Cascadia Mono, Courier New"
   }
+}
+
+# 四档字号配置（v3.1 061 正身：默认 M 档，优先从 svc-ui-theme.json 热读）
+$script:fontOrder = @("S", "M", "L", "XL")
+$script:fontPresets = @{
+  "S"  = @{ key = "S";  label = "紧凑 S";  short = "字S";  scale = 1.05; panelW = 424; capW = 198; capH = 36; cardH = 60; kpiH = 70; drawerH = 240; btnH = 26; tabH = 24; avatarSm = 20; avatarLg = 42; schemaC0 = 184; schemaC1 = 78; footH = 40 }
+  "M"  = @{ key = "M";  label = "标准 M";  short = "字M";  scale = 1.22; panelW = 460; capW = 214; capH = 40; cardH = 68; kpiH = 78; drawerH = 272; btnH = 28; tabH = 26; avatarSm = 22; avatarLg = 48; schemaC0 = 206; schemaC1 = 84; footH = 42 }
+  "L"  = @{ key = "L";  label = "大号 L";  short = "字L";  scale = 1.38; panelW = 500; capW = 236; capH = 44; cardH = 76; kpiH = 86; drawerH = 304; btnH = 31; tabH = 29; avatarSm = 24; avatarLg = 54; schemaC0 = 228; schemaC1 = 92; footH = 46 }
+  "XL" = @{ key = "XL"; label = "特大 XL"; short = "字XL"; scale = 1.54; panelW = 540; capW = 258; capH = 48; cardH = 84; kpiH = 94; drawerH = 336; btnH = 34; tabH = 32; avatarSm = 26; avatarLg = 60; schemaC0 = 250; schemaC1 = 100; footH = 50 }
+}
+$script:targetPx = @{
+  "name"      = @{ S = 14.0; M = 16.0; L = 18.0; XL = 20.0 }
+  "body"      = @{ S = 12.0; M = 13.5; L = 15.0; XL = 16.5 }
+  "secondary" = @{ S = 11.5; M = 12.5; L = 13.5; XL = 15.0 }
+  "badge"     = @{ S = 10.5; M = 11.5; L = 12.5; XL = 13.5 }
+  "kpiValue"  = @{ S = 17.0; M = 19.0; L = 22.0; XL = 25.0 }
+  "score"     = @{ S = 23.0; M = 26.0; L = 30.0; XL = 34.0 }
+  "log"       = @{ S = 11.0; M = 12.5; L = 14.0; XL = 15.5 }
 }
 
 if (Test-Path $ThemePath) {
@@ -245,16 +270,27 @@ if (Test-Path $ThemePath) {
     if ($rawTheme.metrics) {
       foreach ($p in $rawTheme.metrics.PSObject.Properties) { $theme.metrics[$p.Name] = $p.Value }
     }
+    if ($rawTheme.fontScale -and $rawTheme.fontScale.presets) {
+      foreach ($fk in $script:fontOrder) {
+        $srcP = $rawTheme.fontScale.presets.$fk
+        if ($srcP) {
+          $h = @{ key = $fk }
+          foreach ($pr in $srcP.PSObject.Properties) { $h[$pr.Name] = $pr.Value }
+          $script:fontPresets[$fk] = $h
+        }
+      }
+    }
+    if ($rawTheme.fontScale -and $rawTheme.fontScale.targetPx) {
+      foreach ($slotProp in $rawTheme.fontScale.targetPx.PSObject.Properties) {
+        $m = @{}
+        foreach ($fk in $script:fontOrder) {
+          $v = $slotProp.Value.$fk
+          if ($null -ne $v) { $m[$fk] = [double]$v }
+        }
+        if ($m.Count -gt 0) { $script:targetPx[$slotProp.Name] = $m }
+      }
+    }
   } catch {}
-}
-
-# 四档字号配置（v3 默认 M 档，直接比原 v2 放大一档；所有宽/行高/头像联动防截字）
-$script:fontOrder = @("S", "M", "L", "XL")
-$script:fontPresets = @{
-  "S"  = @{ key = "S";  label = "紧凑 S";  short = "字S";  scale = 1.00; panelW = 424; capW = 198; capH = 36; cardH = 60; kpiH = 70; drawerH = 238; btnH = 26; tabH = 23; avatarSm = 20; avatarLg = 44; schemaC0 = 184; schemaC1 = 78; footH = 40 }
-  "M"  = @{ key = "M";  label = "标准 M";  short = "字M";  scale = 1.16; panelW = 480; capW = 218; capH = 40; cardH = 68; kpiH = 80; drawerH = 272; btnH = 30; tabH = 26; avatarSm = 22; avatarLg = 50; schemaC0 = 216; schemaC1 = 88; footH = 44 }
-  "L"  = @{ key = "L";  label = "大号 L";  short = "字L";  scale = 1.32; panelW = 536; capW = 242; capH = 44; cardH = 76; kpiH = 90; drawerH = 306; btnH = 33; tabH = 29; avatarSm = 25; avatarLg = 56; schemaC0 = 246; schemaC1 = 98; footH = 48 }
-  "XL" = @{ key = "XL"; label = "超大 XL"; short = "字XL"; scale = 1.48; panelW = 592; capW = 266; capH = 48; cardH = 84; kpiH = 100; drawerH = 338; btnH = 36; tabH = 32; avatarSm = 28; avatarLg = 62; schemaC0 = 274; schemaC1 = 108; footH = 52 }
 }
 
 function Load-HudPrefs {
@@ -295,6 +331,12 @@ function Get-CurPreset { return $script:fontPresets[$script:fontSizeKey] }
 function Fs([double]$base) {
   $p = Get-CurPreset
   return [Math]::Round($base * [double]$p.scale, 1)
+}
+function Tp([string]$slot, [double]$fallbackBase = 12.0) {
+  if ($script:targetPx.ContainsKey($slot) -and $script:targetPx[$slot].ContainsKey($script:fontSizeKey)) {
+    return [double]$script:targetPx[$slot][$script:fontSizeKey]
+  }
+  return Fs $fallbackBase
 }
 
 $bc = New-Object System.Windows.Media.BrushConverter
@@ -357,13 +399,21 @@ function Get-AgentGlyph([string]$agentId, [string]$label) {
   return $(if ($agentId) { $agentId } else { "?" })
 }
 
-# 严格遵循人物圆窗铁律：纯圆形 Ellipse + UniformToFill（零方形裁切），无图时用暗金圆形印章回退
-function New-CircularAvatar([string]$avatarPath, [string]$agentId, [string]$label, [double]$size, [bool]$highlighted) {
+# 严格遵循人物圆窗铁律 + 061 v3.1 金环/外晕令牌（128 母版 HighQuality 渲染，零文件锁）
+function New-CircularAvatar([string]$avatarPath, [string]$agentId, [string]$label, [double]$size, [bool]$highlighted, [bool]$isLarge = $false) {
+  $outerSize = if ($isLarge -and $highlighted) { $size + 4 } else { $size }
   $grid = New-Object System.Windows.Controls.Grid
-  $grid.Width = $size
-  $grid.Height = $size
+  $grid.Width = $outerSize
+  $grid.Height = $outerSize
   $grid.VerticalAlignment = "Center"
   $grid.HorizontalAlignment = "Center"
+
+  if ($isLarge -and $highlighted) {
+    $glow = New-Object System.Windows.Shapes.Ellipse
+    $glow.Width = $outerSize; $glow.Height = $outerSize
+    $glow.Fill = Brush $theme.colors.avatarRingGlow
+    [void]$grid.Children.Add($glow)
+  }
 
   $bmp = Get-AvatarBitmap $avatarPath
   if ($null -ne $bmp) {
@@ -376,23 +426,24 @@ function New-CircularAvatar([string]$avatarPath, [string]$agentId, [string]$labe
     $ib.AlignmentY = [System.Windows.Media.AlignmentY]::Center
     [System.Windows.Media.RenderOptions]::SetBitmapScalingMode($circle, [System.Windows.Media.BitmapScalingMode]::HighQuality)
     $circle.Fill = $ib
-    $circle.Stroke = if ($highlighted) { Brush $theme.colors.pillSelectedBorder } else { Brush "#38F4EFE4" }
-    $circle.StrokeThickness = if ($highlighted) { 1.5 } else { 1.0 }
+    $circle.Stroke = if ($highlighted) { Brush $theme.colors.avatarRingSelected } else { Brush $theme.colors.avatarRingIdle }
+    $circle.StrokeThickness = if ($isLarge -and $highlighted) { 1.8 } elseif ($highlighted) { 1.5 } else { 1.0 }
+    if (-not $highlighted -and -not $isLarge) { $circle.Opacity = 0.88 }
     [void]$grid.Children.Add($circle)
   } else {
     $bg = New-Object System.Windows.Shapes.Ellipse
     $bg.Width = $size
     $bg.Height = $size
-    $bg.Fill = if ($highlighted) { Brush "#2BC49776" } else { Brush "#16F4EFE4" }
-    $bg.Stroke = if ($highlighted) { Brush $theme.colors.pillSelectedBorder } else { Brush "#33F4EFE4" }
-    $bg.StrokeThickness = if ($highlighted) { 1.5 } else { 1.0 }
+    $bg.Fill = if ($highlighted) { Brush $theme.colors.avatarDiscIn } else { Brush $theme.colors.avatarDiscOut }
+    $bg.Stroke = if ($highlighted) { Brush $theme.colors.avatarRingSelected } else { Brush $theme.colors.avatarRingIdle }
+    $bg.StrokeThickness = if ($isLarge -and $highlighted) { 1.8 } else { 1.0 }
     [void]$grid.Children.Add($bg)
 
     $tb = New-Object System.Windows.Controls.TextBlock
     $tb.Text = Get-AgentGlyph $agentId $label
     $tb.Foreground = if ($highlighted) { Brush $theme.colors.accentGold } else { Brush $theme.colors.textSecondary }
     $tb.FontFamily = $theme.metrics.serifFamily
-    $tb.FontSize = [Math]::Max(9.5, [Math]::Round($size * 0.44, 1))
+    $tb.FontSize = [Math]::Max(10.0, [Math]::Round($size * 0.44, 1))
     $tb.FontWeight = "SemiBold"
     $tb.HorizontalAlignment = "Center"
     $tb.VerticalAlignment = "Center"
@@ -443,7 +494,8 @@ $xaml = @"
         SizeToContent="WidthAndHeight"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
-        TextOptions.TextFormattingMode="Display">
+        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextRenderingMode="ClearType">
   <Window.Resources>
     <Style x:Key="HudBtn" TargetType="Button">
       <Setter Property="Background" Value="$($theme.colors.btnBg)"/>
@@ -668,17 +720,16 @@ $xaml = @"
   </Window.Resources>
 
   <Grid Margin="14">
-    <!-- 01. 收起态桌面贴边小胶囊（随字号档自适应，含 5 颗核心常驻灯点＋暖麦金进化呼吸点） -->
+    <!-- 01. 收起态桌面贴边小胶囊（移除 BitmapCache 保 ClearType 锐利） -->
     <Border x:Name="CapsuleBorder"
-            Width="230"
+            Width="214"
             Height="40"
             Background="$($theme.colors.capsuleBg)"
             BorderBrush="$($theme.colors.capsuleBorder)"
             BorderThickness="1"
             CornerRadius="20"
             Padding="11,0,10,0"
-            Cursor="Hand"
-            CacheMode="BitmapCache">
+            Cursor="Hand">
       <Border.Effect>
         <DropShadowEffect BlurRadius="22" ShadowDepth="6" Opacity="0.44" Color="#05080F"/>
       </Border.Effect>
@@ -699,7 +750,7 @@ $xaml = @"
       </DockPanel>
     </Border>
 
-    <!-- 02/03. 展开态双模悬浮面板（v3：宽与行高随 S/M/L/XL 四档字号自适应，默认 M 档） -->
+    <!-- 02/03. 展开态双模悬浮面板（v3.1：99% 近实色暗黛墨 + 移除 BitmapCache 彻底去糊） -->
     <Border x:Name="PanelBorder"
             Visibility="Collapsed"
             Width="460"
@@ -707,8 +758,7 @@ $xaml = @"
             BorderBrush="$($theme.colors.panelBorder)"
             BorderThickness="1"
             CornerRadius="$($theme.metrics.panelRadius)"
-            ClipToBounds="True"
-            CacheMode="BitmapCache">
+            ClipToBounds="True">
       <Border.Effect>
         <DropShadowEffect BlurRadius="32" ShadowDepth="10" Opacity="0.54" Color="#05080F"/>
       </Border.Effect>
@@ -767,8 +817,9 @@ $xaml = @"
           </Border>
         </StackPanel>
 
-        <!-- ============ 模式 B：自进化 SQLite 观测视图（v3：四席圆头像 + 能力边界卡 + 控熵四卡 + 下钻抽屉） ============ -->
+        <!-- ============ 模式 B：自进化 SQLite 观测视图（v3.1：四席圆头像 + 高对比能力边界卡 + 防爆屏滚动 + 下钻抽屉） ============ -->
         <StackPanel x:Name="EvoView" Visibility="Collapsed">
+          <ScrollViewer x:Name="EvoBodyScroll" VerticalScrollBarVisibility="Auto">
           <StackPanel Margin="14,10,14,10">
             <!-- 四席圆形头像切换药丸行 -->
             <WrapPanel x:Name="EvoAgentsHost" Margin="0,0,0,8"/>
@@ -780,27 +831,29 @@ $xaml = @"
                 <DockPanel LastChildFill="True">
                   <StackPanel DockPanel.Dock="Right" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="8,0,0,0">
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Bottom">
-                      <TextBlock x:Name="EvoScoreVal" Text="--" Foreground="$($theme.colors.lightGreen)" FontFamily="$($theme.metrics.monoFamily)" FontSize="24" FontWeight="Bold" VerticalAlignment="Bottom"/>
-                      <TextBlock x:Name="EvoScoreUnit" Text=" /100" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.monoFamily)" FontSize="12" VerticalAlignment="Bottom" Margin="2,0,0,3"/>
+                      <TextBlock x:Name="EvoScoreVal" Text="--" Foreground="$($theme.colors.lightGreen)" FontFamily="$($theme.metrics.monoFamily)" FontSize="26" FontWeight="Bold" VerticalAlignment="Bottom"/>
+                      <TextBlock x:Name="EvoScoreUnit" Text=" /100" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.monoFamily)" FontSize="12.5" VerticalAlignment="Bottom" Margin="2,0,0,4"/>
                     </StackPanel>
-                    <Border x:Name="EvoScoreBadge" Background="#213FA88E" BorderBrush="#4D3FA88E" BorderThickness="1" CornerRadius="9" Padding="7,1" HorizontalAlignment="Right" Margin="0,3,0,0">
-                      <TextBlock x:Name="EvoScoreBadgeText" Text="加载中" Foreground="$($theme.colors.lightGreen)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11" FontWeight="SemiBold"/>
+                    <Border x:Name="EvoScoreBadge" Background="#3352D4B0" BorderBrush="#B352D4B0" BorderThickness="1" CornerRadius="9" Padding="7,1" HorizontalAlignment="Right" Margin="0,3,0,0">
+                      <TextBlock x:Name="EvoScoreBadgeText" Text="加载中" Foreground="$($theme.colors.lightGreen)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11.5" FontWeight="SemiBold"/>
                     </Border>
                   </StackPanel>
                   <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <Grid x:Name="EvoProfileAvatarHost" Width="50" Height="50" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                    <Grid x:Name="EvoProfileAvatarHost" Width="52" Height="52" Margin="0,0,10,0" VerticalAlignment="Center"/>
                     <StackPanel VerticalAlignment="Center">
-                      <TextBlock x:Name="EvoProfileName" Text="--" Foreground="$($theme.colors.textPrimary)" FontFamily="$($theme.metrics.fontFamily)" FontSize="15" FontWeight="SemiBold"/>
-                      <TextBlock x:Name="EvoProfileRole" Text="--" Foreground="$($theme.colors.accentGold)" FontFamily="$($theme.metrics.fontFamily)" FontSize="12" Margin="0,2,0,0"/>
-                      <TextBlock x:Name="EvoScoreSub" Text="只读聚合 · 0 Token" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11" Margin="0,2,0,0"/>
+                      <TextBlock x:Name="EvoProfileName" Text="--" Foreground="$($theme.colors.textPrimary)" FontFamily="$($theme.metrics.fontFamily)" FontSize="16" FontWeight="SemiBold"/>
+                      <TextBlock x:Name="EvoProfileRole" Text="--" Foreground="$($theme.colors.accentGold)" FontFamily="$($theme.metrics.fontFamily)" FontSize="12.5" Margin="0,2,0,0"/>
+                      <TextBlock x:Name="EvoScoreSub" Text="只读聚合 · 0 Token" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11.5" Margin="0,2,0,0"/>
                     </StackPanel>
                   </StackPanel>
                 </DockPanel>
 
-                <!-- 分割线 + 角色能力短标签 + 一句话能力边界 -->
+                <!-- 分割线 + 角色能力短标签（中性蓝灰去金化） + 2px 暖金竖线边界说明 -->
                 <Border Height="1" Background="$($theme.colors.divider)" Margin="0,8,0,8"/>
-                <WrapPanel x:Name="EvoCapsHost" Margin="0,0,0,4"/>
-                <TextBlock x:Name="EvoProfileBoundary" Text="边界：加载中…" Foreground="$($theme.colors.textSecondary)" FontFamily="$($theme.metrics.fontFamily)" FontSize="12" TextWrapping="Wrap" LineHeight="18"/>
+                <WrapPanel x:Name="EvoCapsHost" Margin="0,0,0,6"/>
+                <Border BorderThickness="2,0,0,0" BorderBrush="$($theme.colors.boundaryBar)" Padding="9,2,0,2">
+                  <TextBlock x:Name="EvoProfileBoundary" Text="加载中…" Foreground="$($theme.colors.textSecondary)" FontFamily="$($theme.metrics.fontFamily)" FontSize="12.5" TextWrapping="Wrap" LineHeight="19"/>
+                </Border>
               </StackPanel>
             </Border>
 
@@ -887,6 +940,7 @@ $xaml = @"
               </StackPanel>
             </Border>
           </StackPanel>
+          </ScrollViewer>
 
           <!-- 进化视图常态底栏 -->
           <Border x:Name="EvoFooterBar" BorderBrush="$($theme.colors.divider)" BorderThickness="0,1,0,0" Height="44" Padding="14,0" Cursor="Hand" Background="Transparent">
@@ -972,6 +1026,7 @@ $BtnCopyLog      = $win.FindName("BtnCopyLog")
 $BtnCloseLog     = $win.FindName("BtnCloseLog")
 
 # 进化视图控件
+$EvoBodyScroll        = $win.FindName("EvoBodyScroll")
 $EvoAgentsHost        = $win.FindName("EvoAgentsHost")
 $EvoProfileAvatarHost = $win.FindName("EvoProfileAvatarHost")
 $EvoProfileName       = $win.FindName("EvoProfileName")
@@ -1158,83 +1213,97 @@ function Snap-ToEdge([bool]$magneticEdge = $false, [bool]$animate = $true) {
   [FsjSmoothDrag]::SnapToEdge($win, $edgeGap, $magneticEdge, ($animate -and -not $isCapture))
 }
 
+function Update-ScrollBounds {
+  $p = Get-CurPreset
+  $headerEst = 52
+  $footerEst = [double]$p.footH
+  $evoDrawerOpen = ($EvoDrawer.Visibility -eq "Visible")
+  $logDrawerOpen = ($LogDrawer.Visibility -eq "Visible")
+  $evoReserve = 36 + $headerEst + $(if ($evoDrawerOpen) { [double]$p.drawerH } else { $footerEst })
+  $guardReserve = 36 + $headerEst + $(if ($logDrawerOpen) { [double]$p.drawerH } else { $footerEst })
+  $EvoBodyScroll.MaxHeight = [Math]::Max(240, [Math]::Floor($wa.Height - $evoReserve))
+  $RowsScroll.MaxHeight    = [Math]::Max(220, [Math]::Floor($wa.Height - $guardReserve))
+}
+
 function Apply-FontScale([string]$sizeKey, [bool]$persist = $false) {
   if (-not $script:fontPresets.ContainsKey($sizeKey)) { $sizeKey = "M" }
   $script:fontSizeKey = $sizeKey
   $p = $script:fontPresets[$sizeKey]
 
-  # 胶囊与主面板尺寸联动
+  # 胶囊与主面板尺寸联动（严格对齐 061 v3.1 targetPx）
   $CapsuleBorder.Width = [double]$p.capW
   $CapsuleBorder.Height = [double]$p.capH
   $CapsuleBorder.CornerRadius = New-Object System.Windows.CornerRadius([double]$p.capH / 2.0)
-  $CapsuleA2ALabel.FontSize = Fs 10.8
-  $CapsuleQuota.FontSize = Fs 11.3
-  $CapsuleCaret.FontSize = Fs 10
+  $CapsuleA2ALabel.FontSize = Tp "badge" 10.5
+  $CapsuleQuota.FontSize = Tp "secondary" 11.5
+  $CapsuleCaret.FontSize = Tp "badge" 10.0
 
   $PanelBorder.Width = [double]$p.panelW
   $BrandSeal.Width = [Math]::Round(22 * [double]$p.scale)
   $BrandSeal.Height = [Math]::Round(22 * [double]$p.scale)
-  $BrandSealText.FontSize = Fs 12
+  $BrandSealText.FontSize = Tp "body" 12.0
 
-  $TabGuard.Height = [double]$p.tabH; $TabGuard.FontSize = Fs 11.5
-  $TabEvo.Height   = [double]$p.tabH; $TabEvo.FontSize   = Fs 11.5
-  $HeaderBadgeText.FontSize = Fs 10.5
+  $TabGuard.Height = [double]$p.tabH; $TabGuard.FontSize = Tp "body" 12.0
+  $TabEvo.Height   = [double]$p.tabH; $TabEvo.FontSize   = Tp "body" 12.0
+  $HeaderBadgeText.FontSize = Tp "badge" 10.5
 
   $BtnFontSize.Content = [string]$p.short
   $BtnFontSize.Height = [double]$p.btnH - 2
-  $BtnFontSize.FontSize = Fs 10.5
-  $BtnCollapse.Width = [double]$p.btnH - 2; $BtnCollapse.Height = [double]$p.btnH - 2; $BtnCollapse.FontSize = Fs 11
-  $BtnCloseWin.Width = [double]$p.btnH - 2; $BtnCloseWin.Height = [double]$p.btnH - 2; $BtnCloseWin.FontSize = Fs 12
+  $BtnFontSize.FontSize = Tp "badge" 10.5
+  $BtnCollapse.Width = [double]$p.btnH - 2; $BtnCollapse.Height = [double]$p.btnH - 2; $BtnCollapse.FontSize = Tp "body" 11.5
+  $BtnCloseWin.Width = [double]$p.btnH - 2; $BtnCloseWin.Height = [double]$p.btnH - 2; $BtnCloseWin.FontSize = Tp "body" 12.5
 
   # 守护页底栏与日志抽屉
-  $maxRowsH = [Math]::Max(260, [Math]::Floor($wa.Height - 280))
-  $RowsScroll.MaxHeight = $maxRowsH
   $FooterBar.Height = [double]$p.footH
-  $GuardFooterHint.FontSize = Fs 10.8
-  $FooterTime.FontSize = Fs 10.8
+  $GuardFooterHint.FontSize = Tp "secondary" 11.5
+  $FooterTime.FontSize = Tp "secondary" 11.5
   $LogDrawer.Height = [double]$p.drawerH
-  $LogTitle.FontSize = Fs 11.5
-  $BtnCopyLog.FontSize = Fs 10.8
-  $BtnCloseLog.FontSize = Fs 10.8
-  $LogText.FontSize = Fs 10.3
-  $LogText.LineHeight = [Math]::Round(16.5 * [double]$p.scale, 1)
+  $LogTitle.FontSize = Tp "secondary" 11.5
+  $BtnCopyLog.FontSize = Tp "badge" 10.5
+  $BtnCloseLog.FontSize = Tp "badge" 10.5
+  $logSz = Tp "log" 11.0
+  $LogText.FontSize = $logSz
+  $LogText.LineHeight = [Math]::Round($logSz * 1.6, 1)
 
   # 进化页角色头卡与指标卡
-  $EvoProfileAvatarHost.Width = [double]$p.avatarLg
-  $EvoProfileAvatarHost.Height = [double]$p.avatarLg
-  $EvoProfileName.FontSize = Fs 13.5
-  $EvoProfileRole.FontSize = Fs 10.8
-  $EvoScoreSub.FontSize = Fs 10
-  $EvoProfileBoundary.FontSize = Fs 10.8
-  $EvoProfileBoundary.LineHeight = [Math]::Round(16 * [double]$p.scale, 1)
-  $EvoScoreVal.FontSize = Fs 21
-  $EvoScoreUnit.FontSize = Fs 11
-  $EvoScoreBadgeText.FontSize = Fs 10
+  $EvoProfileAvatarHost.Width = [double]$p.avatarLg + 4
+  $EvoProfileAvatarHost.Height = [double]$p.avatarLg + 4
+  $EvoProfileName.FontSize = Tp "name" 14.0
+  $EvoProfileRole.FontSize = Tp "secondary" 11.5
+  $EvoScoreSub.FontSize = Tp "badge" 10.5
+  $secSz = Tp "secondary" 11.5
+  $EvoProfileBoundary.FontSize = $secSz
+  $EvoProfileBoundary.LineHeight = [Math]::Round($secSz * 1.52, 1)
+  $EvoScoreVal.FontSize = Tp "score" 23.0
+  $EvoScoreUnit.FontSize = Tp "secondary" 11.5
+  $EvoScoreBadgeText.FontSize = Tp "badge" 10.5
 
   $KpiRow0.Height = New-Object System.Windows.GridLength([double]$p.kpiH)
   $KpiRow2.Height = New-Object System.Windows.GridLength([double]$p.kpiH)
-  foreach ($lbl in @($KpiSchemaLbl, $KpiStratLbl, $KpiCausalLbl, $KpiDocsLbl)) { $lbl.FontSize = Fs 10.5 }
-  foreach ($val in @($KpiSchemaVal, $KpiStratVal, $KpiCausalRej, $KpiDocsVal)) { $val.FontSize = Fs 15.5 }
-  $KpiCausalTot.FontSize = Fs 13.2
-  foreach ($sub in @($KpiSchemaSub, $KpiStratSub, $KpiCausalSub, $KpiDocsSub)) { $sub.FontSize = Fs 9.8 }
+  foreach ($lbl in @($KpiSchemaLbl, $KpiStratLbl, $KpiCausalLbl, $KpiDocsLbl)) { $lbl.FontSize = Tp "secondary" 11.5 }
+  foreach ($val in @($KpiSchemaVal, $KpiStratVal, $KpiCausalRej, $KpiDocsVal)) { $val.FontSize = Tp "kpiValue" 17.0 }
+  $KpiCausalTot.FontSize = [Math]::Round((Tp "kpiValue" 17.0) * 0.82, 1)
+  foreach ($sub in @($KpiSchemaSub, $KpiStratSub, $KpiCausalSub, $KpiDocsSub)) { $sub.FontSize = Tp "badge" 10.5 }
 
-  $TierTitle.FontSize = Fs 10.5
-  $TierRight.FontSize = Fs 10
-  foreach ($lg in @($LegL1, $LegL2, $LegL3)) { $lg.FontSize = Fs 10 }
+  $TierTitle.FontSize = Tp "secondary" 11.5
+  $TierRight.FontSize = Tp "badge" 10.5
+  foreach ($lg in @($LegL1, $LegL2, $LegL3)) { $lg.FontSize = Tp "badge" 10.5 }
 
   $EvoFooterBar.Height = [double]$p.footH
-  $EvoFooterHint.FontSize = Fs 10.8
-  $EvoFooterTime.FontSize = Fs 10.8
+  $EvoFooterHint.FontSize = Tp "secondary" 11.5
+  $EvoFooterTime.FontSize = Tp "secondary" 11.5
   $EvoDrawer.Height = [double]$p.drawerH
-  $EvoTabSchema.FontSize = Fs 11.2
-  $EvoTabCausal.FontSize = Fs 11.2
-  $BtnCloseEvoDrawer.FontSize = Fs 10.8
+  $EvoTabSchema.FontSize = Tp "body" 12.0
+  $EvoTabCausal.FontSize = Tp "body" 12.0
+  $BtnCloseEvoDrawer.FontSize = Tp "badge" 10.5
   $SchemaHdrCol0.Width = New-Object System.Windows.GridLength([double]$p.schemaC0)
   $SchemaHdrCol1.Width = New-Object System.Windows.GridLength([double]$p.schemaC1)
-  $SchemaHdrName.FontSize = Fs 10
-  $SchemaHdrTier.FontSize = Fs 10
-  $SchemaHdrConf.FontSize = Fs 10
-  $SchemaLegend.FontSize = Fs 9.5
+  $SchemaHdrName.FontSize = Tp "badge" 10.5
+  $SchemaHdrTier.FontSize = Tp "badge" 10.5
+  $SchemaHdrConf.FontSize = Tp "badge" 10.5
+  $SchemaLegend.FontSize = Tp "badge" 10.0
+
+  Update-ScrollBounds
 
   foreach ($fk in $script:fontOrder) {
     if ($script:fontMenuItems.ContainsKey($fk)) {
@@ -1331,6 +1400,7 @@ function Open-EvoDrawer([string]$tab = "schema") {
   Set-EvoDrawerTab $tab
   $EvoFooterBar.Visibility = "Collapsed"
   $EvoDrawer.Visibility = "Visible"
+  Update-ScrollBounds
   Snap-ToEdge $false $true
 }
 
@@ -1354,16 +1424,16 @@ function Render-EvoAgents {
     $sp.Orientation = "Horizontal"
     $sp.VerticalAlignment = "Center"
 
-    # 圆形小头像（药丸内圆窗）
-    $av = New-CircularAvatar ([string]$ag.avatar_path) ([string]$ag.id) ([string]$ag.label) ([double]$p.avatarSm) $sel
-    $av.Margin = New-Object System.Windows.Thickness(0, 0, 6, 0)
+    # 圆形小头像（061 v3.1 规范：未选不透明度 0.88，选中暖金细边）
+    $av = New-CircularAvatar ([string]$ag.avatar_path) ([string]$ag.id) ([string]$ag.label) ([double]$p.avatarSm) $sel $false
+    $av.Margin = New-Object System.Windows.Thickness(0, 0, 5, 0)
     [void]$sp.Children.Add($av)
 
     $t = New-Object System.Windows.Controls.TextBlock
     $t.Text = [string]$ag.label
     $t.Foreground = if ($sel) { Brush $theme.colors.textPrimary } else { Brush $theme.colors.textSecondary }
     $t.FontFamily = $theme.metrics.fontFamily
-    $t.FontSize = Fs 10.8
+    $t.FontSize = Tp "badge" 11.0
     $t.FontWeight = if ($sel) { "SemiBold" } else { "Normal" }
     $t.VerticalAlignment = "Center"
     [void]$sp.Children.Add($t)
@@ -1371,7 +1441,7 @@ function Render-EvoAgents {
     $tpl = New-Object System.Windows.Controls.ControlTemplate([System.Windows.Controls.Button])
     $bdFactory = New-Object System.Windows.FrameworkElementFactory([System.Windows.Controls.Border])
     $bdFactory.SetValue([System.Windows.Controls.Border]::CornerRadiusProperty, (New-Object System.Windows.CornerRadius([Math]::Round(([double]$p.avatarSm + 8) / 2.0))))
-    $bdFactory.SetValue([System.Windows.Controls.Border]::PaddingProperty, (New-Object System.Windows.Thickness(4, 3, 8, 3)))
+    $bdFactory.SetValue([System.Windows.Controls.Border]::PaddingProperty, (New-Object System.Windows.Thickness(3, 3, 7, 3)))
     $bdFactory.SetValue([System.Windows.Controls.Border]::BackgroundProperty, (New-Object System.Windows.TemplateBindingExtension([System.Windows.Controls.Control]::BackgroundProperty)))
     $bdFactory.SetValue([System.Windows.Controls.Border]::BorderBrushProperty, (New-Object System.Windows.TemplateBindingExtension([System.Windows.Controls.Control]::BorderBrushProperty)))
     $bdFactory.SetValue([System.Windows.Controls.Border]::BorderThicknessProperty, (New-Object System.Windows.TemplateBindingExtension([System.Windows.Controls.Control]::BorderThicknessProperty)))
@@ -1410,9 +1480,9 @@ function Render-EvoOverview($ov) {
     $EvoDotBox.Visibility = "Collapsed"
   }
 
-  # 角色大圆头像 + 名称 + 岗位 + 能力标签 + 一句话边界（全配置驱动，零硬编码）
+  # 角色大圆头像（1.8px 暖金环 + 柔外晕）+ 名称 + 岗位 + 中性能力胶囊 + 暖金竖线边界
   $EvoProfileAvatarHost.Children.Clear()
-  $bigAv = New-CircularAvatar ([string]$ov.avatar_path) ([string]$ov.agent_key) ([string]$ov.label) ([double]$p.avatarLg) $true
+  $bigAv = New-CircularAvatar ([string]$ov.avatar_path) ([string]$ov.agent_key) ([string]$ov.label) ([double]$p.avatarLg) $true $true
   [void]$EvoProfileAvatarHost.Children.Add($bigAv)
 
   $EvoProfileName.Text = [string]$ov.label
@@ -1428,22 +1498,22 @@ function Render-EvoOverview($ov) {
     $tagBd.BorderBrush = Brush $theme.colors.capTagBorder
     $tagBd.BorderThickness = New-Object System.Windows.Thickness(1)
     $tagBd.CornerRadius = New-Object System.Windows.CornerRadius(6)
-    $tagBd.Padding = New-Object System.Windows.Thickness(7, 2, 7, 2)
-    $tagBd.Margin = New-Object System.Windows.Thickness(0, 0, 5, 4)
+    $tagBd.Padding = New-Object System.Windows.Thickness(8, 2, 8, 2)
+    $tagBd.Margin = New-Object System.Windows.Thickness(0, 0, 6, 4)
 
     $tagTxt = New-Object System.Windows.Controls.TextBlock
     Set-Aid $tagTxt "FsjHud.Evo.Profile.Cap.$capIdx"
     $tagTxt.Text = [string]$cap
-    $tagTxt.Foreground = Brush $theme.colors.accentGold
+    $tagTxt.Foreground = Brush $theme.colors.capTagText
     $tagTxt.FontFamily = $theme.metrics.fontFamily
-    $tagTxt.FontSize = Fs 10.2
-    $tagTxt.FontWeight = "SemiBold"
+    $tagTxt.FontSize = Tp "badge" 11.0
+    $tagTxt.FontWeight = "Medium"
     $tagBd.Child = $tagTxt
     [void]$EvoCapsHost.Children.Add($tagBd)
   }
 
   $bnd = if ($ov.boundary) { [string]$ov.boundary } else { "暂无能力边界说明" }
-  $EvoProfileBoundary.Text = "边界：$bnd"
+  $EvoProfileBoundary.Text = $bnd
 
   # 控熵总分与等级徽章
   $sc = [int]$ov.entropy_score
@@ -1515,7 +1585,7 @@ function Render-EvoOverview($ov) {
     $nameTxt.ToolTip = "$($f.table_name).$($f.column_name) [$($f.tier) / $($f.origin)]$aliasTag"
     $nameTxt.Foreground = Brush $theme.colors.textPrimary
     $nameTxt.FontFamily = $theme.metrics.monoFamily
-    $nameTxt.FontSize = Fs 10.2
+    $nameTxt.FontSize = Tp "log" 11.0
     $nameTxt.Margin = New-Object System.Windows.Thickness(0, 0, 6, 0)
     $nameTxt.TextTrimming = "CharacterEllipsis"
     $nameTxt.VerticalAlignment = "Center"
@@ -1541,7 +1611,7 @@ function Render-EvoOverview($ov) {
     $pillTxt.Text = "$tierShort·$origShort"
     $pillTxt.Foreground = $pillFg
     $pillTxt.FontFamily = $theme.metrics.monoFamily
-    $pillTxt.FontSize = Fs 9.3
+    $pillTxt.FontSize = [Math]::Max(9.5, (Tp "badge" 10.5) - 1.0)
     $pill.Child = $pillTxt
     [System.Windows.Controls.Grid]::SetColumn($pill, 1)
     [void]$grid.Children.Add($pill)
@@ -1574,7 +1644,7 @@ function Render-EvoOverview($ov) {
     $pctTxt.TextAlignment = "Right"
     $pctTxt.Foreground = $barColor
     $pctTxt.FontFamily = $theme.metrics.monoFamily
-    $pctTxt.FontSize = Fs 9.8
+    $pctTxt.FontSize = Tp "badge" 10.5
     [void]$cRight.Children.Add($barTrack); [void]$cRight.Children.Add($pctTxt)
     [System.Windows.Controls.Grid]::SetColumn($cRight, 2)
     [void]$grid.Children.Add($cRight)
@@ -1617,7 +1687,7 @@ function Render-EvoOverview($ov) {
 
       $bt = New-Object System.Windows.Controls.TextBlock
       $bt.FontFamily = $theme.metrics.fontFamily
-      $bt.FontSize = Fs 10
+      $bt.FontSize = Tp "badge" 10.5
       $bt.FontWeight = "SemiBold"
       if ($c.status -eq "rejected") {
         $badge.Background = Brush $theme.colors.badgeRefutedBg; $badge.BorderBrush = Brush $theme.colors.badgeRefutedBorder
@@ -1638,9 +1708,9 @@ function Render-EvoOverview($ov) {
       $body.Text = "$($c.source) → $($c.target)"
       $body.Foreground = Brush $theme.colors.textPrimary
       $body.FontFamily = $theme.metrics.fontFamily
-      $body.FontSize = Fs 10.8
+      $body.FontSize = Tp "secondary" 11.5
       $body.TextWrapping = "Wrap"
-      $body.LineHeight = [Math]::Round(16 * [double]$p.scale, 1)
+      $body.LineHeight = [Math]::Round((Tp "secondary" 11.5) * 1.5, 1)
       [void]$dp.Children.Add($body)
 
       $card.Child = $dp
@@ -1734,6 +1804,7 @@ function Open-LogDrawer($svc) {
   $LogTitle.Text = "▾ $(ShortDisplayName $svc)$portTag · 最近 20 行日志"
   Set-ColoredLogLines @("正在加载日志…")
   $FooterBar.Visibility = "Collapsed"; $LogDrawer.Visibility = "Visible"
+  Update-ScrollBounds
   $script:openLogId = $id; $script:lastRenderKey = ""
   if ($script:lastData) { Render-Rows $script:lastData }
   Snap-ToEdge $false $true
@@ -1810,7 +1881,7 @@ function Render-Rows($data) {
       $btnPrimary.Tag = @{ id = $svcId; action = "restart" }
     }
     $btnPrimary.Height = [double]$p.btnH
-    $btnPrimary.FontSize = Fs 11.2
+    $btnPrimary.FontSize = Tp "secondary" 11.5
     $btnPrimary.Margin = New-Object System.Windows.Thickness(0, 0, 6, 0)
     $btnPrimary.Add_Click({
       param($sender, $e)
@@ -1830,7 +1901,7 @@ function Render-Rows($data) {
     $btnToggle.Content = if ($svc.running) { "停" } else { "启" }
     $btnToggle.Style = $win.FindResource($(if ($svc.running) { "StopBtn" } else { "StartBtn" }))
     $btnToggle.Height = [double]$p.btnH
-    $btnToggle.FontSize = Fs 11.2
+    $btnToggle.FontSize = Tp "secondary" 11.5
     $btnToggle.ToolTip = if ($svc.running) { "手动停止（守护不强拉）" } else { "启动此服务" }
     $btnToggle.Margin = New-Object System.Windows.Thickness(0, 0, 6, 0)
     $btnToggle.Tag = @{ id = $svcId; action = $(if ($svc.running) { "stop" } else { "start" }) }
@@ -1850,7 +1921,7 @@ function Render-Rows($data) {
     $isLogActive = ($script:openLogId -eq $svcId -and $LogDrawer.Visibility -eq "Visible")
     $btnLog.Style = $win.FindResource($(if ($isLogActive) { "LogActiveBtn" } else { "HudBtn" }))
     $btnLog.Height = [double]$p.btnH
-    $btnLog.FontSize = Fs 11.2
+    $btnLog.FontSize = Tp "secondary" 11.5
     $btnLog.Tag = $svc
     $btnLog.Add_Click({ param($sender, $e); Open-LogDrawer $sender.Tag })
 
@@ -1874,7 +1945,7 @@ function Render-Rows($data) {
     $tName.Text = ShortDisplayName $svc
     $tName.Foreground = if ($isGray) { Brush $theme.colors.textSecondary } else { Brush $theme.colors.textPrimary }
     $tName.FontFamily = $theme.metrics.fontFamily
-    $tName.FontSize = Fs 12.8; $tName.FontWeight = "SemiBold"; $tName.VerticalAlignment = "Center"
+    $tName.FontSize = Tp "name" 14.0; $tName.FontWeight = "SemiBold"; $tName.VerticalAlignment = "Center"
     [void]$titleRow.Children.Add($tName)
 
     $a2aInfo = if ($svc.extra) { $svc.extra } else { $svc.a2a }
@@ -1888,7 +1959,7 @@ function Render-Rows($data) {
       $qTxt = New-Object System.Windows.Controls.TextBlock
       $qTxt.Text = "$($a2aInfo.llm_calls)/$($a2aInfo.max_daily_calls)"
       $qTxt.Foreground = if ($isWarn) { Brush $theme.colors.lightYellow } else { Brush $theme.colors.accentGold }
-      $qTxt.FontFamily = $theme.metrics.monoFamily; $qTxt.FontSize = Fs 9.8; $qTxt.FontWeight = "SemiBold"
+      $qTxt.FontFamily = $theme.metrics.monoFamily; $qTxt.FontSize = Tp "badge" 10.5; $qTxt.FontWeight = "SemiBold"
       $qBadge.Child = $qTxt; [void]$titleRow.Children.Add($qBadge)
     } elseif ($svc.optional) {
       $optBadge = New-Object System.Windows.Controls.Border
@@ -1896,7 +1967,7 @@ function Render-Rows($data) {
       $optBadge.Margin = New-Object System.Windows.Thickness(6, 0, 0, 0); $optBadge.VerticalAlignment = "Center"
       $optBadge.Background = Brush "#14F4EFE4"; $optBadge.BorderBrush = Brush "#24F4EFE4"; $optBadge.BorderThickness = New-Object System.Windows.Thickness(1)
       $optTxt = New-Object System.Windows.Controls.TextBlock
-      $optTxt.Text = "按需"; $optTxt.Foreground = Brush $theme.colors.textMuted; $optTxt.FontFamily = $theme.metrics.fontFamily; $optTxt.FontSize = Fs 9.2
+      $optTxt.Text = "按需"; $optTxt.Foreground = Brush $theme.colors.textMuted; $optTxt.FontFamily = $theme.metrics.fontFamily; $optTxt.FontSize = [Math]::Max(9.5, (Tp "badge" 10.5) - 0.5)
       $optBadge.Child = $optTxt; [void]$titleRow.Children.Add($optBadge)
     }
 
@@ -1904,10 +1975,10 @@ function Render-Rows($data) {
     $subRow.Orientation = "Horizontal"; $subRow.VerticalAlignment = "Center"; $subRow.Margin = New-Object System.Windows.Thickness(0, 2, 0, 0)
     $prefix = if ($svc.port) { ":$($svc.port)" } elseif ($isProc) { "proc" } else { "bridge" }
     $tPre = New-Object System.Windows.Controls.TextBlock
-    $tPre.Text = "$prefix · "; $tPre.Foreground = Brush $theme.colors.textMuted; $tPre.FontFamily = $theme.metrics.monoFamily; $tPre.FontSize = Fs 10.6; $tPre.VerticalAlignment = "Center"
+    $tPre.Text = "$prefix · "; $tPre.Foreground = Brush $theme.colors.textMuted; $tPre.FontFamily = $theme.metrics.monoFamily; $tPre.FontSize = Tp "badge" 10.8; $tPre.VerticalAlignment = "Center"
     [void]$subRow.Children.Add($tPre)
 
-    $tStat = New-Object System.Windows.Controls.TextBlock; $tStat.FontSize = Fs 10.6; $tStat.VerticalAlignment = "Center"
+    $tStat = New-Object System.Windows.Controls.TextBlock; $tStat.FontSize = Tp "badge" 10.8; $tStat.VerticalAlignment = "Center"
     if ($isErr) {
       $tStat.Text = if ($svc.manual_stopped) { "已手动停止" } else { "已退出" }
       $tStat.Foreground = Brush $theme.colors.textErrSoft; $tStat.FontFamily = $theme.metrics.fontFamily
@@ -2011,6 +2082,7 @@ $KpiCardCausal.Add_MouseLeftButtonDown({ Open-EvoDrawer "causal" })
 $EvoFooterBar.Add_MouseLeftButtonDown({ Open-EvoDrawer $script:evoDrawerTab })
 $BtnCloseEvoDrawer.Add_Click({
   $EvoDrawer.Visibility = "Collapsed"; $EvoFooterBar.Visibility = "Visible"
+  Update-ScrollBounds
   Snap-ToEdge $false $true
 })
 
@@ -2030,6 +2102,7 @@ $BtnCloseWin.Add_Click({ $win.Close() })
 $BtnCloseLog.Add_Click({
   $LogDrawer.Visibility = "Collapsed"; $FooterBar.Visibility = "Visible"
   $script:openLogId = $null; $script:lastRenderKey = ""
+  Update-ScrollBounds
   if ($script:lastData) { Render-Rows $script:lastData }
   Snap-ToEdge $false $true
 })

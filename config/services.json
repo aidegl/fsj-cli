@@ -120,11 +120,11 @@
     {
       "id": "004",
       "label": "004 公孙睿",
-      "role": "张良位 · 制度与秩序",
+      "role": "元规则与世界树守门",
       "dbPath": "D:/Item/fsj4/agents/108/004·gongsunrui/workspace/memory/memory.db",
       "avatar": "assets/avatars/004.png",
-      "capabilities": ["规则起草", "正身审计", "矛盾排查", "世界树法度"],
-      "boundary": "把关制度口径、正身一致性与规则执行半径，不越位代批定案"
+      "capabilities": ["元规则起草", "格物控熵", "12维世界树", "战略谋局"],
+      "boundary": "专司底层架构、格物控熵与元规则起草；只立规不代执，L1 定案归东城"
     },
     {
       "id": "052",
