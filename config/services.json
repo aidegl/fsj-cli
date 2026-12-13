@@ -105,6 +105,50 @@
       "autoRestart": false,
       "optional": true,
       "description": "世界树 WTL 多树可视化编辑器（按需启停，:8330，未启亮灰灯不报红）"
+    },
+    {
+      "id": "ollama",
+      "label": "本机模型服务",
+      "shortLabel": "LLM",
+      "kind": "tcp_service",
+      "port": 11434,
+      "httpCheckPath": "/api/version",
+      "logFile": "C:/temp/fsj-logs/svc/ollama.log",
+      "redirectLog": true,
+      "startCmd": "C:/Users/99739/AppData/Local/Programs/Ollama/ollama.exe",
+      "startArgs": ["serve"],
+      "cwd": "C:/Users/99739/AppData/Local/Programs/Ollama",
+      "autoRestart": false,
+      "optional": true,
+      "description": "本机 Ollama（qwen3:14b 后台整理用；按需启停，没开亮灰灯不报红；潜意识后台要用而它没开时，经本台账拉起）"
+    },
+    {
+      "id": "subconscious-052",
+      "label": "052 本机潜意识提醒后台",
+      "shortLabel": "SUB",
+      "kind": "process_service",
+      "port": null,
+      "processName": "node.exe",
+      "cmdMatch": "sub run --svc subconscious-052",
+      "logFile": "C:/temp/fsj-logs/svc/subconscious-052.log",
+      "startCmd": "C:/Program Files/nodejs/node.exe",
+      "startArgs": [
+        "D:/Item/fsj-cli/bin/fsj.mjs",
+        "mem",
+        "sub",
+        "run",
+        "--svc",
+        "subconscious-052"
+      ],
+      "cwd": "D:/Item/fsj-cli",
+      "autoRestart": true,
+      "optional": true,
+      "sub": {
+        "dbPath": "D:/Item/fsj4/agents/108/052·xiaofeng/workspace/memory/memory.db",
+        "exclude": ["project", "memory-backup-murongfeng"],
+        "debounceMs": 45000
+      },
+      "description": "052 一人试点的本机潜意识后台：只读工作区文档提炼经验，开新活时递 ≤3 条提醒；本机模型用完即卸显存；按需启停，未启亮灰灯不报红"
     }
   ],
   "memAgents": [

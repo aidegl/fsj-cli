@@ -455,6 +455,9 @@ export function recordReminder(db, {
   const id = 'REM-' + randomUUID().slice(0, 8);
   const ts = nowIso8();
   const cleanCat = ['pitfall', 'lesson', 'rule', 'experience'].includes(category) ? category : 'pitfall';
+  const cleanTitle = String(title).trim().slice(0, 200);
+  const cleanSummary = String(summary || '').trim().slice(0, 600);
+  const cleanScore = Number(matchScore || 0);
   db.prepare(`
     INSERT INTO subconscious_reminders
       (id, agent_id, task_id, session_id, task_text, insight_id, source_doc_id, source_path, title, summary, category, match_score, delivered_at, is_test)
@@ -468,14 +471,27 @@ export function recordReminder(db, {
     insightId ? String(insightId) : null,
     sourceDocId ? String(sourceDocId) : null,
     sourcePath ? String(sourcePath) : null,
-    String(title).trim().slice(0, 200),
-    String(summary || '').trim().slice(0, 600),
+    cleanTitle,
+    cleanSummary,
     cleanCat,
-    Number(matchScore || 0),
+    cleanScore,
     ts,
     isTest ? 1 : 0
   );
-  return { id, agent_id: String(agentId || 'unknown'), task_id: String(taskId).trim(), session_id: sessionId ? String(sessionId) : null, title: String(title).trim().slice(0, 200), delivered_at: ts, is_test: isTest ? 1 : 0 };
+  return {
+    id,
+    agent_id: String(agentId || 'unknown'),
+    task_id: String(taskId).trim(),
+    session_id: sessionId ? String(sessionId) : null,
+    insight_id: insightId ? String(insightId) : null,
+    source_path: sourcePath ? String(sourcePath) : null,
+    title: cleanTitle,
+    summary: cleanSummary,
+    category: cleanCat,
+    match_score: cleanScore,
+    delivered_at: ts,
+    is_test: isTest ? 1 : 0,
+  };
 }
 
 // 反馈闭环：有用/避开返工给对应经验加权；累计被判无关 3 次的经验自动归档，不再递出

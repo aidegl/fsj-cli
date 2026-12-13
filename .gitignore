@@ -13,4 +13,6 @@ workspace/contacts.json
 world-editor.html
 ws.json
 config/a2a.local.json
+# 本机潜意识后台用的本地私密词表（隐私口令、内部密语），只在本机，永不进仓
+config/subconscious-private.json
 tmp/

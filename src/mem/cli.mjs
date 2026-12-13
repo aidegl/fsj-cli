@@ -1,6 +1,6 @@
 // fsj mem · CLI 路由入口（init / index / search / schema / causal / reconcile / restore）
-import { resolve } from 'node:path';
-import { existsSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
 import { initSchema, openMemDb, readConfig } from './schema.mjs';
 import {
   addCausal,
@@ -10,8 +10,10 @@ import {
   deprecateField,
   inspectSchema,
   listFieldAliases,
+  listReminders,
   migrateSchemaV2,
   promoteField,
+  recordReminderFeedback,
   resolveCanonicalKey,
   updateCausalStatus,
   upsertFieldAlias,
@@ -24,6 +26,38 @@ import {
   searchDocs,
 } from './scanner.mjs';
 import { recallDifyAndCompare, syncToDify } from './dify.mjs';
+import { ask as askSubconscious, readSubconsciousStatus, runDaemon, runDigestOnce } from './subconscious.mjs';
+import { runGuardSelfTest } from './guard.mjs';
+
+// 从会话工作目录向上找最近的 workspace/memory/memory.db（钩子里拿到的是会话当前目录）
+function findMemDb(startDir) {
+  let cur = resolve(startDir || process.cwd());
+  for (let i = 0; i < 8; i++) {
+    const p = resolve(cur, 'workspace/memory/memory.db');
+    if (existsSync(p)) return p;
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return resolve(startDir || process.cwd(), 'workspace/memory/memory.db');
+}
+
+function readHookStdin() {
+  try {
+    const raw = readFileSync(0, 'utf8');
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+async function loadSubService(id, configPath) {
+  const mgr = await import('../svc/manager.mjs');
+  const cfg = mgr.loadServicesConfig(configPath ? resolve(configPath) : null);
+  const s = cfg.services.find((x) => x.id === id);
+  if (!s) throw new Error(`服务清单里没有 "${id}"（可选：${cfg.services.map((x) => x.id).join(', ')}）`);
+  return { service: s, runtimeDir: cfg.runtimeDir };
+}
 
 function parseFlags(argv) {
   const flags = {};
@@ -47,7 +81,7 @@ function parseFlags(argv) {
 }
 
 function needDb(flags) {
-  const p = flags.db ? resolve(flags.db) : resolve(process.cwd(), 'workspace/memory/memory.db');
+  const p = flags.db ? resolve(flags.db) : findMemDb(process.cwd());
   if (!existsSync(p)) {
     throw new Error(`未找到记忆库 "${p}"，请先运行 fsj mem init --agent <id> --root <dir> --db <path>`);
   }
@@ -64,6 +98,8 @@ function printUsage() {
     '  fsj mem search    <query> --db <path> [--table <t>] [--field <f>] [--limit N] [--session <sid>] [--outcome pass|revise|fail]',
     '  fsj mem schema    inspect | health | create-table | add-field | promote | deprecate | migrations --db <path>',
     '  fsj mem causal      add | update | list --db <path>',
+    '  fsj mem reminder    list | feedback --db <path>',
+    '  fsj mem sub        status | digest | ask | guard-test | run --db <path> [--svc <服务id>] [--runtime-dir <dir>]（本机潜意识后台）',
     '  fsj mem reconcile   --db <path> [--diff] [--fix] [--snapshot <file.jsonl>]',
     '  fsj mem restore     --db <new.db> --root <dir> --snapshot <file.jsonl>',
     '  fsj mem sync-dify   --db <path> [--dry-run] [--base-url <url>] [--dataset-id <id>] [--dataset-name <name>] [--env-file <path>]',
@@ -205,12 +241,14 @@ export async function run(rawArgs, { json = false } = {}) {
       emit(res, (r) => {
         const s = r.summary;
         const m2 = s.m2_progress;
+        const rm = s.reminders || { delivered: 0, useful: 0, rework_avoided: 0, judged: 0, irrelevant: 0, pending: 0 };
         const lines = [
-          `【mem schema health】控熵总分 ${s.entropy_score}/100｜Schema 规范度 ${s.schema_norm_pct}%｜均置信度 ${(s.avg_confidence * 100).toFixed(1)}%`,
-          `字段总计 ${s.total_fields}（L1锁死 ${s.l1_locked} / L2自治 ${s.l2_biz} / L3实验 ${s.l3_exp} / 已废弃 ${s.deprecated_or_archived}）｜同义映射 ${s.alias_count} 条`,
-          `搜索策略熵：H=${s.search_strategies.shannon_entropy}（归一 ${s.search_strategies.shannon_norm}，共 ${s.search_strategies.total} 次：fts5=${s.search_strategies.fts5} / short=${s.search_strategies.short_like} / l2=${s.search_strategies.l2_sql} / dify=${s.search_strategies.dify}）`,
-          `因果边：${s.causal_total}（已验证 ${s.causal_validated} / 已证伪 ${s.causal_rejected}，证伪率 ${s.causal_falsification_rate === null ? '—' : (s.causal_falsification_rate * 100).toFixed(1) + '%'}）`,
-          `M2 进度：真实检索 ${m2.search_runs}/${m2.search_target}｜已证伪因果 ${m2.causal_rejected}/${m2.causal_rejected_target}｜Dify 单向同步 ${m2.dify_verified_synced}/${m2.dify_verified_total} verified`,
+          `【mem schema health】实战总分 ${s.entropy_score}/100（仅计真实提醒与避开返工；建表与测试搜索不加分）`,
+          `真实战绩：提醒 ${rm.delivered} 次｜确认有用 ${rm.useful} 次｜帮避开返工 ${rm.rework_avoided} 次｜无关 ${rm.irrelevant} 次｜待反馈 ${rm.pending} 次`,
+          `结构诊断（不计分）：Schema 规范度 ${s.schema_norm_pct}%｜均置信度 ${(s.avg_confidence * 100).toFixed(1)}%｜字段 ${s.total_fields}（L1 ${s.l1_locked} / L2 ${s.l2_biz} / L3 ${s.l3_exp} / 废弃 ${s.deprecated_or_archived}）｜同义映射 ${s.alias_count} 条`,
+          `搜索策略诊断（不计分）：H=${s.search_strategies.shannon_entropy}（共 ${s.search_strategies.total} 次：fts5=${s.search_strategies.fts5} / short=${s.search_strategies.short_like} / l2=${s.search_strategies.l2_sql} / dify=${s.search_strategies.dify}）`,
+          `因果边诊断（不计分）：${s.causal_total}（已验证 ${s.causal_validated} / 已证伪 ${s.causal_rejected}，证伪率 ${s.causal_falsification_rate === null ? '—' : (s.causal_falsification_rate * 100).toFixed(1) + '%'}）`,
+          `M2 进度：检索 ${m2.search_runs}/${m2.search_target}｜已证伪因果 ${m2.causal_rejected}/${m2.causal_rejected_target}｜Dify 同步 ${m2.dify_verified_synced}/${m2.dify_verified_total} verified`,
         ];
         for (const f of r.fields) {
           lines.push(`- ${f.table_name}.${f.column_name} [${f.tier}/${f.origin}${f.canonical_key ? ' -> ' + f.canonical_key : ''}] 置信=${(f.confidence * 100).toFixed(0)}% 检索=${f.search_hits_30d} → ${f.verdict}`);
@@ -222,7 +260,7 @@ export async function run(rawArgs, { json = false } = {}) {
 
     if (action === 'migrate') {
       const res = migrateSchemaV2(dbPath);
-      emit(res, (r) => `【mem schema migrate】✓ 已无损升级至 Schema v2.0.0（origin/immutable/confidence/field_aliases/strategy，备份：${r.backupPath}）`);
+      emit(res, (r) => `【mem schema migrate】✓ 已无损升级至 Schema v2.1.0（含潜意识提醒/沉淀/边界审计表，备份：${r.backupPath}）`);
       return;
     }
 
@@ -354,6 +392,131 @@ export async function run(rawArgs, { json = false } = {}) {
     } finally {
       db.close();
     }
+  }
+
+  if (sub === 'reminder') {
+    const action = restPos[0] || 'list';
+    const dbPath = needDb(flags);
+    const db = openMemDb(dbPath);
+    try {
+      if (action === 'list') {
+        const rows = listReminders(db, {
+          taskId: flags.task || null,
+          feedback: flags.feedback || null,
+          includeTest: Boolean(flags['include-test']),
+          limit: flags.limit ? Number(flags.limit) : 30,
+        });
+        emit({ count: rows.length, items: rows }, (r) =>
+          `【mem reminder list】共 ${r.count} 条\n` +
+          r.items.map((x) => `- ${x.id} [${x.feedback || '待反馈'}] (${x.delivered_at.slice(0, 16).replace('T', ' ')}) ${x.title} — ${x.summary.slice(0, 60)}`).join('\n')
+        );
+        return;
+      }
+      if (action === 'feedback') {
+        if (!flags.id || !flags.value) {
+          throw new Error('用法：fsj mem reminder feedback --db <path> --id <REM-xxx> --value useful|irrelevant|rework_avoided [--note "..."]');
+        }
+        const res = recordReminderFeedback(db, { id: flags.id, feedback: flags.value, note: flags.note || '' });
+        emit(res, (r) => `【mem reminder feedback】✓ ${r.id} 已记录反馈：${r.feedback}${r.feedback_note ? '（' + r.feedback_note + '）' : ''}`);
+        return;
+      }
+      throw new Error(`未知 reminder 动词 "${action}"：支持 list | feedback`);
+    } finally {
+      db.close();
+    }
+  }
+
+  if (sub === 'sub') {
+    const action = restPos[0] || 'status';
+    const svc = flags.svc ? await loadSubService(String(flags.svc), flags.config) : null;
+    const svcOpts = (svc?.service?.sub && typeof svc.service.sub === 'object') ? svc.service.sub : {};
+    const dbPath = flags.db ? resolve(String(flags.db)) : (svcOpts.dbPath ? resolve(svcOpts.dbPath) : null);
+    // 运行目录放心跳、日志、锁、草稿；默认走服务清单里的 runtimeDir，测试或多实例时可用 --runtime-dir 另指
+    const runtimeDir = flags['runtime-dir'] ? resolve(String(flags['runtime-dir'])) : (svc?.runtimeDir || undefined);
+
+    if (action === 'status') {
+      const res = readSubconsciousStatus({ dbPath: dbPath || findMemDb(flags.cwd), agentId: svcOpts.agentId || null, runtimeDir });
+      emit(res, (r) => {
+        if (!r.ok) return `【mem sub status】✘ ${r.error}`;
+        const hb = r.heartbeat || {};
+        const beatAge = hb.last_beat ? Math.round((Date.now() - Date.parse(String(hb.last_beat).replace(' ', 'T'))) / 1000) : null;
+        const alive = Boolean(hb.running) && beatAge !== null && beatAge < 90;
+        const rem = r.reminders;
+        return [
+          `【mem sub status】${r.agent_id} 本机潜意识后台 ${alive ? `运行中（PID ${hb.pid}，${beatAge} 秒前有心跳）` : '未运行'}`,
+          `  工作区（只读文件，不读会话记录）：${r.workspace_root}`,
+          `  经验库：${r.insights_active} 条在用经验｜已整理 ${r.digests_done} 份文件｜记忆库 ${r.db_path}`,
+          `  提醒战绩：递出 ${rem.delivered} 次｜确认有用 ${rem.useful} 次｜帮避开返工 ${rem.rework_avoided} 次｜待反馈 ${rem.pending} 条`,
+          `  草稿区：${r.drafts_dir}`,
+          `  日志：${r.log_file}${hb.last_error ? `\n  最近一次异常：${hb.last_error}` : ''}`,
+        ].join('\n');
+      });
+      return;
+    }
+
+    if (action === 'ask') {
+      // 钩子入口：stdin 收 {session_id, prompt, cwd}，只在"是新活且有相关经验"时输出一段补充上下文，否则零输出
+      const hookMode = !flags.prompt;
+      const ev = hookMode ? readHookStdin() : { session_id: flags.session || 'manual', prompt: flags.prompt, cwd: flags.cwd || process.cwd() };
+      const prompt = String(ev.prompt || '');
+      if (!prompt.trim()) {
+        if (hookMode) process.exit(0);
+        throw new Error('用法：fsj mem sub ask --prompt "要做的事" [--session <会话id>] [--db <path>]（不带 --prompt 时读会话钩子的标准输入）');
+      }
+      let res;
+      try {
+        // 手动模拟（--prompt）默认记为测试数据，永远不进实战总分；会话钩子进来的才是实战
+        res = askSubconscious({ dbPath: dbPath || findMemDb(ev.cwd), prompt, sessionId: ev.session_id || 'manual', isTest: !hookMode && flags.test !== false });
+      } catch (err) {
+        if (hookMode) process.exit(0); // 钩子绝不阻塞对话
+        throw err;
+      }
+      if (hookMode) {
+        if (res.context) {
+          process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: res.context } }) + '\n');
+        }
+        process.exit(0);
+      }
+      emit(res, (r) => (r.isNew
+        ? `【mem sub ask】是新活 ${r.taskId}｜递出 ${r.rows.length} 条提醒${r.context ? '\n' + r.context : '\n（经验库里暂时没有对得上的经验）'}`
+        : `【mem sub ask】不递提醒：${r.reason}`));
+      return;
+    }
+
+    if (action === 'digest') {
+      const res = await runDigestOnce({
+        ...svcOpts,
+        runtimeDir,
+        dbPath: dbPath || findMemDb(flags.cwd),
+        path: flags.path ? resolve(String(flags.path)) : null,
+        limit: flags.limit,
+        force: Boolean(flags.force),
+        echoLog: true,
+        ollamaBaseUrl: flags['ollama-url'],
+        model: flags.model,
+      });
+      emit(res, (r) =>
+        `【mem sub digest】排队 ${r.queued} 份｜${r.ran ? `已跑｜显存已卸=${r.vram_released}` : (r.reason || '没有要整理的文件')}\n` +
+        (r.results || []).map((x) => `- ${x.path}：${x.skipped ? `跳过（${x.skipped}）` : `经验 ${x.insights} 条｜建议 ${x.proposals} 条（红灯拦 ${x.blocked} / 进草稿 ${x.draft_only}）｜${x.ms}ms`}`).join('\n'));
+      return;
+    }
+
+    if (action === 'guard-test') {
+      const res = runGuardSelfTest({});
+      emit(res, (r) =>
+        `【mem sub guard-test】${r.ok ? '✓ 全部通过' : '✘ 有未通过项'}（沙箱 ${r.sandbox_dir}，跑完即删）\n` +
+        r.checks.map((c) => `${c.pass ? '✓' : '✘'} ${c.name}｜应 ${c.expect}｜实 ${c.got}`).join('\n'));
+      if (!res.ok) process.exitCode = 1;
+      return;
+    }
+
+    if (action === 'run') {
+      if (!dbPath) throw new Error('常驻后台必须指明记忆库：--svc <服务id>（读服务清单里的 sub.dbPath）或 --db <path>');
+      const res = await runDaemon({ ...svcOpts, dbPath, logFile: svc?.service?.logFile, runtimeDir });
+      return;
+    }
+
+    throw new Error(`未知 sub 动词 "${action}"：支持 status | digest | ask | guard-test | run`);
   }
 
   if (sub === 'sync-dify') {
