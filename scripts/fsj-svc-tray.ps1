@@ -834,7 +834,7 @@ $xaml = @"
                       <TextBlock x:Name="EvoScoreVal" Text="--" Foreground="$($theme.colors.lightGreen)" FontFamily="$($theme.metrics.monoFamily)" FontSize="26" FontWeight="Bold" VerticalAlignment="Bottom"/>
                       <TextBlock x:Name="EvoScoreUnit" Text=" /100" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.monoFamily)" FontSize="12.5" VerticalAlignment="Bottom" Margin="2,0,0,4"/>
                     </StackPanel>
-                    <Border x:Name="EvoScoreBadge" Background="#3352D4B0" BorderBrush="#B352D4B0" BorderThickness="1" CornerRadius="9" Padding="7,1" HorizontalAlignment="Right" Margin="0,3,0,0">
+                    <Border x:Name="EvoScoreBadge" Background="#3352D4B0" BorderBrush="#B352D4B0" BorderThickness="1" CornerRadius="9" Padding="7,1" HorizontalAlignment="Right" Margin="0,3,0,0" ToolTip="控熵等级：稳态·优 ≥80 ｜ 进化·良 60–79 ｜ 待收敛 &lt;60">
                       <TextBlock x:Name="EvoScoreBadgeText" Text="加载中" Foreground="$($theme.colors.lightGreen)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11.5" FontWeight="SemiBold"/>
                     </Border>
                   </StackPanel>
@@ -942,12 +942,26 @@ $xaml = @"
           </StackPanel>
           </ScrollViewer>
 
-          <!-- 进化视图常态底栏 -->
-          <Border x:Name="EvoFooterBar" BorderBrush="$($theme.colors.divider)" BorderThickness="0,1,0,0" Height="44" Padding="14,0" Cursor="Hand" Background="Transparent">
-            <DockPanel LastChildFill="False" VerticalAlignment="Center">
-              <TextBlock x:Name="EvoFooterHint" Text="▸ 展开下钻抽屉：Schema 置信度 / 因果链" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="12" VerticalAlignment="Center" DockPanel.Dock="Left"/>
-              <TextBlock x:Name="EvoFooterTime" Text="--:-- 同步" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.monoFamily)" FontSize="12" VerticalAlignment="Center" DockPanel.Dock="Right"/>
-            </DockPanel>
+          <!-- 进化视图常态底栏（整条为无框 Button，支持点击与 UIA InvokePattern 展开下钻抽屉） -->
+          <Border x:Name="EvoFooterBar" BorderBrush="$($theme.colors.divider)" BorderThickness="0,1,0,0" Height="44" Background="Transparent">
+            <Button x:Name="BtnOpenEvoDrawer" Cursor="Hand" Background="Transparent" BorderThickness="0" Padding="14,0" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center" ToolTip="展开下钻抽屉（Schema 置信度 / 因果链）">
+              <Button.Template>
+                <ControlTemplate TargetType="Button">
+                  <Border x:Name="bd" Background="Transparent" Padding="{TemplateBinding Padding}">
+                    <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+                  </Border>
+                  <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True">
+                      <Setter TargetName="bd" Property="Background" Value="#0AF8F5EE"/>
+                    </Trigger>
+                  </ControlTemplate.Triggers>
+                </ControlTemplate>
+              </Button.Template>
+              <DockPanel LastChildFill="False" VerticalAlignment="Center">
+                <TextBlock x:Name="EvoFooterHint" Text="▸ 展开下钻抽屉：Schema 置信度 / 因果链" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="12" VerticalAlignment="Center" DockPanel.Dock="Left"/>
+                <TextBlock x:Name="EvoFooterTime" Text="--:-- 同步" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.monoFamily)" FontSize="12" VerticalAlignment="Center" DockPanel.Dock="Right"/>
+              </DockPanel>
+            </Button>
           </Border>
 
           <!-- 进化视图深墨下钻抽屉 -->
@@ -1064,6 +1078,7 @@ $LegL1                = $win.FindName("LegL1")
 $LegL2                = $win.FindName("LegL2")
 $LegL3                = $win.FindName("LegL3")
 $EvoFooterBar         = $win.FindName("EvoFooterBar")
+$BtnOpenEvoDrawer     = $win.FindName("BtnOpenEvoDrawer")
 $EvoFooterHint        = $win.FindName("EvoFooterHint")
 $EvoFooterTime        = $win.FindName("EvoFooterTime")
 $EvoDrawer            = $win.FindName("EvoDrawer")
@@ -1118,6 +1133,7 @@ Set-Aid $KpiDocsSub         "FsjHud.Evo.Kpi.DocsSub"
 Set-Aid $TierTitle          "FsjHud.Evo.TierTitle"
 Set-Aid $TierRight          "FsjHud.Evo.TierRight"
 Set-Aid $EvoFooterTime      "FsjHud.Evo.FooterTime"
+Set-Aid $BtnOpenEvoDrawer   "FsjHud.Evo.BtnOpenDrawer"
 Set-Aid $EvoTabSchema       "FsjHud.Evo.Drawer.TabSchema"
 Set-Aid $EvoTabCausal       "FsjHud.Evo.Drawer.TabCausal"
 Set-Aid $BtnCloseEvoDrawer  "FsjHud.Evo.Drawer.BtnClose"
@@ -1184,11 +1200,11 @@ $script:asyncJobs = New-Object System.Collections.ArrayList
 $script:statusInFlight = $false
 $script:evoInFlight = $false
 
-function Start-AsyncGet([string]$path, [scriptblock]$onDone) {
+function Start-AsyncGet([string]$path, [scriptblock]$onDone, $state = $null) {
   try {
     $task = $http.GetStringAsync("$ApiUrl$path")
-    [void]$script:asyncJobs.Add(@{ Kind = "GET"; Task = $task; OnDone = $onDone })
-  } catch { if ($onDone) { & $onDone $null } }
+    [void]$script:asyncJobs.Add(@{ Kind = "GET"; Task = $task; OnDone = $onDone; State = $state })
+  } catch { if ($onDone) { & $onDone $null $state } }
 }
 function Start-AsyncPost([string]$path, $bodyObj, [scriptblock]$onDone) {
   try {
@@ -1809,12 +1825,13 @@ function Open-LogDrawer($svc) {
   if ($script:lastData) { Render-Rows $script:lastData }
   Snap-ToEdge $false $true
 
+  # 不使用 .GetNewClosure()（PS 动态模块会隔离 $script: 作用域导致 $script:openLogId 恒为 $null）
   Start-AsyncGet "/api/logs?name=$id&lines=20" {
-    param($logRes)
-    if ($script:openLogId -ne $id) { return }
+    param($logRes, $reqId)
+    if ($script:openLogId -ne $reqId) { return }
     $lines = if ($logRes -and $logRes.lines) { @($logRes.lines) } else { @() }
     Set-ColoredLogLines $lines
-  }.GetNewClosure()
+  } $id
 }
 
 function Render-CapsuleDots($data) {
@@ -1983,7 +2000,7 @@ function Render-Rows($data) {
       $tStat.Text = if ($svc.manual_stopped) { "已手动停止" } else { "已退出" }
       $tStat.Foreground = Brush $theme.colors.textErrSoft; $tStat.FontFamily = $theme.metrics.fontFamily
     } elseif ($isGray) {
-      $tStat.Text = "按需未启"
+      $tStat.Text = "未启动"
       $tStat.Foreground = Brush $theme.colors.textMuted; $tStat.FontFamily = $theme.metrics.fontFamily
     } elseif ($isA2A -and $isWarn) {
       $tStat.Text = if ($a2aInfo -and $a2aInfo.daily_exhausted) { "今日唤醒上限" } else { "触发熔断" }
@@ -2079,7 +2096,7 @@ $EvoTabSchema.Add_Click({ Set-EvoDrawerTab "schema" })
 $EvoTabCausal.Add_Click({ Set-EvoDrawerTab "causal" })
 $KpiCardSchema.Add_MouseLeftButtonDown({ Open-EvoDrawer "schema" })
 $KpiCardCausal.Add_MouseLeftButtonDown({ Open-EvoDrawer "causal" })
-$EvoFooterBar.Add_MouseLeftButtonDown({ Open-EvoDrawer $script:evoDrawerTab })
+$BtnOpenEvoDrawer.Add_Click({ Open-EvoDrawer $script:evoDrawerTab })
 $BtnCloseEvoDrawer.Add_Click({
   $EvoDrawer.Visibility = "Collapsed"; $EvoFooterBar.Visibility = "Visible"
   Update-ScrollBounds
@@ -2189,7 +2206,7 @@ $pumpTimer.Add_Tick({
         else { $parsed = @{ ok = $true } }
       } catch { $parsed = $null }
     }
-    if ($job.OnDone) { try { & $job.OnDone $parsed } catch {} }
+    if ($job.OnDone) { try { & $job.OnDone $parsed $job.State } catch {} }
   }
 })
 

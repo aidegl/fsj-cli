@@ -39,6 +39,7 @@
 | 进化 KPI | `FsjHud.Evo.Kpi.DocsVal` / `DocsSub` | TextBlock | 活档对账数与状态 |
 | 进化层级卡 | `FsjHud.Evo.TierTitle` / `TierRight` | TextBlock | Schema 字段总数与同义映射条数 |
 | 进化底栏 | `FsjHud.Evo.FooterTime` | TextBlock | 最近同步时间（`HH:mm 同步`） |
+| 进化底栏 | `FsjHud.Evo.BtnOpenDrawer` | Button | 展开进化下钻抽屉（支持 UIA `InvokePattern`） |
 | 进化抽屉 | `FsjHud.Evo.Drawer.TabSchema` | Button | 切至「Schema 字段与置信度」页签 |
 | 进化抽屉 | `FsjHud.Evo.Drawer.TabCausal` | Button | 切至「因果链（证伪/验证）」页签 |
 | 进化抽屉 | `FsjHud.Evo.Drawer.BtnClose` | Button | 收起进化下钻抽屉 |
@@ -60,7 +61,11 @@
 | 因果链标签 | `FsjHud.Evo.CausalBadge.<1-based-index>` | TextBlock | `FsjHud.Evo.CausalBadge.1`（证伪 / 验证 / 假设） |
 | 因果链正文 | `FsjHud.Evo.CausalText.<1-based-index>` | TextBlock | `FsjHud.Evo.CausalText.1` |
 
-> 说明：WPF 中纯布局容器（`Border`/`StackPanel`）默认没有 UIA `AutomationPeer`，因此所有契约 ID 均精确落在实际带 Peer 的 `Window` / `Button` / `TextBlock` 上，保证 Windows UIA 树 100% 可见。
+> **契约稳定性与断言口径说明（43 号实战验收补齐）**：
+> 1. **稳定性边界**：WPF 树中凡带 `x:Name` 的布局/辅助控件也会向 UIA 暴露默认 ID，但**仅本文档二、三节显式登记的 `FsjHud.*` ID 保证跨版本稳定**；未登记的内部命名控件随时可能调整，自动化用例不得依赖。
+> 2. **收起/隐藏态断言口径**：抽屉或切页通过 WPF `Visibility="Collapsed"` 隐藏时，部分子元素在 UIA 树中可能仍保留节点但 `Current.IsOffscreen == True`（非强制从树中移除）；断言「已收起/不可见」请以 `IsOffscreen == True` 或对应可见态触发按钮状态为准。
+> 3. **启动默认态与单实例锁**：悬浮窗启动时受全局互斥锁 `Global\FSJ_SVC_FLOATING_HUD_V1` 保护（非 `-Capture*` 模式下第二实例自动退出），初始默认态为收起态桌面胶囊（无失焦自动收起逻辑，仅手动点 `—`、胶囊或重启会回到胶囊态）。
+> 4. WPF 中纯布局容器（`Border`/`StackPanel`）默认没有 UIA `AutomationPeer`，因此所有契约 ID 均精确落在实际带 Peer 的 `Window` / `Button` / `TextBlock` 上，保证 Windows UIA 树 100% 可见。
 
 ## 四、零依赖 `.NET UIAutomationClient` 轻量探活示例（PowerShell）
 
