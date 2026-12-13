@@ -198,6 +198,42 @@ export function loadRoster(path = process.env.FSJ_TEAMS_JSON || ROSTER_PATH) {
   } catch (e) { return { path, error: e.message, count: 0, byRowid: new Map(), byErp: new Map(), bySeat: new Map() }; }
 }
 
+// 把仓内 agents/<席位> 与 agents/<组>/<席位> 顶部有效 36 位 UUID 收入名单（如非 108 席的 wuming）
+export function mergeRepoSeats(roster, repoRoot) {
+  if (!roster || !repoRoot) return roster;
+  const agentsDir = join(repoRoot, 'agents');
+  let top; try { top = readdirSync(agentsDir, { withFileTypes: true }); } catch { return roster; }
+  const dirs = [];
+  for (const e of top) {
+    if (!e.isDirectory() || EXEMPT_DIRS.has(e.name.toLowerCase())) continue;
+    const d1 = join(agentsDir, e.name);
+    dirs.push(d1);
+    let sub; try { sub = readdirSync(d1, { withFileTypes: true }); } catch { continue; }
+    for (const s of sub) if (s.isDirectory() && !EXEMPT_DIRS.has(s.name.toLowerCase())) dirs.push(join(d1, s.name));
+  }
+  for (const dir of dirs) {
+    for (const f of ['AGENTS.md', 'CLAUDE.md']) {
+      const p = join(dir, f);
+      if (!existsSync(p)) continue;
+      let fm; try { fm = parseFrontmatter(readFileSync(p, 'utf8')); } catch { break; }
+      const id = fm.keys.find(k => k.name === 'user_rowid') || fm.keys.find(k => k.name === 'usr_rowid');
+      const cn = fm.keys.find(k => k.name === 'cn_name') || fm.keys.find(k => k.name === 'usr_name');
+      const rowid = id ? String(id.value ?? '').trim() : '';
+      if (UUID_RE.test(rowid) && !roster.byRowid.has(rowid.toLowerCase())) {
+        roster.byRowid.set(rowid.toLowerCase(), {
+          user_rowid: rowid,
+          cn_name: cn ? String(cn.value ?? '').trim() : basename(dir),
+          seat_dir: basename(dir),
+          source: 'repo_agents_md',
+        });
+        roster.count = roster.byRowid.size;
+      }
+      break;
+    }
+  }
+  return roster;
+}
+
 export function createHomeResolver(roster = null) {
   const cache = new Map();
   const readDecl = (dir) => {
@@ -237,7 +273,7 @@ function countFiles(dir) {
   for (const e of ents) {
     if (EXEMPT_DIRS.has(e.name.toLowerCase())) continue;
     const p = join(dir, e.name);
-    if (e.isDirectory()) { if (existsSync(join(p, '.git'))) continue; n += countFiles(p); }
+    if (e.isDirectory()) { if (existsSync(join(p, '.git')) || existsSync(join(p, '.github'))) continue; n += countFiles(p); }
     else if (e.isFile()) n++;
   }
   return n;
@@ -337,6 +373,17 @@ function dirtySet(repoRoot) {
   return out;
 }
 
+// 第三方上游包（不给外部源码或官方技能包盖我方 user_rowid）：① 解压版开源仓（子目录含 .github）；② 明道云官方上游技能包（.claude/skills/hap-*）
+function thirdPartyDirReason(dir, relDirPosix) {
+  if (existsSync(join(dir, '.github'))) return `在第三方开源项目里（${relDirPosix}，含 .github 目录）`;
+  const segs = relDirPosix.split('/');
+  const n = segs.length;
+  if (n >= 3 && segs[n - 3].toLowerCase() === '.claude' && segs[n - 2].toLowerCase() === 'skills' && /^hap-/i.test(segs[n - 1])) {
+    return `在第三方官方技能包里（${relDirPosix}，明道云上游）`;
+  }
+  return null;
+}
+
 function exemptReason(abs, base) {
   const rel = relative(base, abs);
   if (!rel || rel.startsWith('..') || /^[a-z]:/i.test(rel)) return null;
@@ -345,7 +392,10 @@ function exemptReason(abs, base) {
   for (const s of seg.slice(0, -1)) {
     dir = join(dir, s);
     if (EXEMPT_DIRS.has(s.toLowerCase())) return `在豁免目录「${s}/」里`;
-    if (existsSync(join(dir, '.git'))) return `在外部独立仓库里（${toPosix(relative(base, dir))}）`;
+    const relPosix = toPosix(relative(base, dir));
+    if (existsSync(join(dir, '.git'))) return `在外部独立仓库里（${relPosix}）`;
+    const tp = thirdPartyDirReason(dir, relPosix);
+    if (tp) return tp;
   }
   return null;
 }
@@ -359,7 +409,10 @@ function walkDir(dir, base, out, skipped) {
       continue;
     }
     if (e.isDirectory()) {
-      if (existsSync(join(p, '.git'))) { skipped.push({ path: toPosix(relative(base, p)), reason: '在外部独立仓库里' }); continue; }
+      const relPosix = toPosix(relative(base, p));
+      if (existsSync(join(p, '.git'))) { skipped.push({ path: relPosix, reason: '在外部独立仓库里' }); continue; }
+      const tp = thirdPartyDirReason(p, relPosix);
+      if (tp) { skipped.push({ path: relPosix, reason: tp }); continue; }
       walkDir(p, base, out, skipped);
     } else if (e.isFile() && /\.md$/i.test(e.name)) out.push(p);
   }
@@ -453,6 +506,8 @@ export function checkAll({ cwd = process.cwd(), staged = false, targets = [], ro
   const roster = loadRoster(rosterPath);
   if (roster.error) throw new Error(`成员名单读不到（${roster.path}）：${roster.error}`);
   const { repoRoot, files, skipped, dirTargets } = collect({ cwd, staged, targets, repoRoot: rootHint });
+  const seenRepos = new Set([repoRoot, ...files.map(f => f.repo)].filter(Boolean));
+  for (const r of seenRepos) mergeRepoSeats(roster, r);
   const homeOf = createHomeResolver(roster);
   const blobs = staged ? readBlobs(repoRoot, files.map(f => ':' + f.rel)) : null;
   const prevFiles = staged ? files.filter(isModified) : [];
@@ -727,6 +782,8 @@ export function fixAll({ cwd = process.cwd(), staged = false, targets = [], rost
   const roster = loadRoster(rosterPath);
   if (roster.error) throw new Error(`成员名单读不到（${roster.path}）：${roster.error}`);
   const { repoRoot, files, skipped: exempt, dirTargets } = collect({ cwd, staged, targets, repoRoot: rootHint });
+  const seenRepos = new Set([repoRoot, ...files.map(f => f.repo)].filter(Boolean));
+  for (const r of seenRepos) mergeRepoSeats(roster, r);
   const homeOf = createHomeResolver(roster);
   const dirtyByRepo = new Map(); const timesByRepo = new Map();
   const getDirty = (repo) => { if (!dirtyByRepo.has(repo)) dirtyByRepo.set(repo, dirtySet(repo)); return dirtyByRepo.get(repo); };
@@ -896,7 +953,8 @@ function hookText() {
     `FSJ=${q(FSJ_BIN)}`,
     'if [ ! -f "$NODE" ]; then echo "✘ 提交被拦下：文档头安检门跑不起来（找不到 $NODE）。找 52 慕容风重装：fsj check md --install-hook" >&2; exit 1; fi',
     'if [ ! -f "$FSJ" ]; then echo "✘ 提交被拦下：文档头安检门跑不起来（找不到 $FSJ）。找 52 慕容风重装：fsj check md --install-hook" >&2; exit 1; fi',
-    '"$NODE" "$FSJ" check md --staged --hook',
+    '"$NODE" "$FSJ" check md --staged --hook || exit 1',
+    'if [ -f "scripts/global-skills-allowlist.json" ]; then "$NODE" "$FSJ" check skills || exit 1; fi',
     '',
   ].join('\n');
 }

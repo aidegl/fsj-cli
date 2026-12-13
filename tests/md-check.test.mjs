@@ -348,3 +348,26 @@ test('被 .gitignore 排除的文件不查；--tmp-check 报得出各据点 work
   assert.equal(o.tmp_files, 1); assert.deepEqual(o.tmp_examples, ['workspace/tmp/scratch.mjs']);
   rmSync(p('agents/108/001·jia/workspace/tmp'), { recursive: true, force: true });
 });
+
+test('豁免第三方开源项目（含 .github）与明道云官方技能包（.claude/skills/hap-*），保留我方 fsj-*；仓内非 108 席 AGENTS.md 并入白名单', () => {
+  const W = 'a4501620-fff9-4780-a77c-c810a7f8d44e';
+  mk('agents/wuming/AGENTS.md', `---\nuser_rowid: ${W}\ncn_name: 无名\nctime: 2026-05-01 09:00\nutime: 2026-05-01 09:00\naliases: [无名宪法]\n---\n# 无名\n`);
+  mk('agents/wuming/workspace/note.md', `---\nuser_rowid: ${W}\nctime: 2026-05-01 09:00\nutime: 2026-05-01 09:00\naliases: [无名笔记]\n---\n正文\n`);
+  mk('agents/wuming/.claude/skills/hap-cli/README.md', '# upstream hap cli\n');
+  mk('agents/wuming/.claude/skills/fsj-world-tree/SKILL.md', '无头的自建技能\n');
+  mk('agents/108/001·jia/workspace/py-wx-dump/.github/ISSUE_TEMPLATE.md', 'template\n');
+  mk('agents/108/001·jia/workspace/py-wx-dump/README.md', '# upstream open source\n');
+  commit('补刀2与3测试样本');
+  const r = checkAll({ cwd: repo, targets: ['agents/wuming', 'agents/108/001·jia/workspace/py-wx-dump'], rosterPath });
+  // wuming 非 108 席并入名单：note.md 零违规
+  const note = r.files.find(f => f.path === 'agents/wuming/workspace/note.md');
+  assert.ok(note && note.ok, JSON.stringify(note));
+  // hap-* 与含 .github 的开源包被豁免，fsj-* 自建技能照常拦截
+  assert.equal(r.files.some(f => f.path.includes('hap-cli')), false);
+  assert.equal(r.files.some(f => f.path.includes('py-wx-dump')), false);
+  assert.ok(r.skipped.some(s => s.path.includes('hap-cli') && s.reason.includes('第三方官方技能包')));
+  assert.ok(r.skipped.some(s => s.path.includes('py-wx-dump') && s.reason.includes('第三方开源项目')));
+  const ownSkill = r.files.find(f => f.path === 'agents/wuming/.claude/skills/fsj-world-tree/SKILL.md');
+  assert.ok(ownSkill && !ownSkill.ok, '我方自建 fsj-* 技能必须保留检查');
+});
+
