@@ -152,6 +152,43 @@
         "debounceMs": 45000
       },
       "description": "052 一人试点的本机潜意识后台：只读工作区文档提炼经验，开新活时递 ≤3 条提醒；本机模型用完即卸显存；按需启停，未启亮灰灯不报红"
+    },
+    {
+      "id": "subconscious-061",
+      "label": "061 本机潜意识提醒后台",
+      "shortLabel": "S61",
+      "kind": "process_service",
+      "port": null,
+      "processName": "node.exe",
+      "cmdMatch": "sub run --svc subconscious-061",
+      "logFile": "C:/temp/fsj-logs/svc/subconscious-061.log",
+      "startCmd": "C:/Program Files/nodejs/node.exe",
+      "startArgs": [
+        "D:/Item/fsj-cli/bin/fsj.mjs",
+        "mem",
+        "sub",
+        "run",
+        "--svc",
+        "subconscious-061"
+      ],
+      "cwd": "D:/Item/fsj-cli",
+      "autoRestart": true,
+      "optional": true,
+      "sub": {
+        "dbPath": "D:/Item/fsj4/agents/108/061·linghushuang/workspace/memory/memory.db",
+        "exclude": [
+          "shots",
+          "public",
+          "renders",
+          ".state",
+          "mj-characters",
+          "portraits",
+          "hud-v3-avatars",
+          "xiuxian-shouhuling"
+        ],
+        "debounceMs": 45000
+      },
+      "description": "061 正式试点的本机潜意识后台：只读工作区文档提炼经验，开新活时递 ≤3 条提醒；本机模型用完即卸显存；按需启停，未启亮灰灯不报红"
     }
   ],
   "memAgents": [

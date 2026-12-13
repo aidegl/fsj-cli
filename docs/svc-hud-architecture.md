@@ -1,7 +1,7 @@
 ---
 user_rowid: a8515e76-7b02-4baf-bedd-3ff011b1a9e5
 ctime: 2026-12-13 22:45
-utime: 2026-12-14 01:05
+utime: 2026-12-14 07:34
 aliases:
   - FSJ 守护悬浮窗与本机潜意识闭环技术架构文档
   - 守护悬浮窗技术架构文档
@@ -319,7 +319,8 @@ aliases:
 - **现在的分工**：托盘程序开着时，ollama 由它拉起和看护，守护只盯端口、读托盘写的日志；托盘程序没开而潜意识后台要用时，守护经台账拉起并记自己的日志。
 - **悬浮窗离屏截图**：`fsj-svc-tray.ps1 -CaptureServiceLog "<服务id>=<输出png>"` 可离屏打开某项服务的日志抽屉并截图，不用点活窗。
 - **自动化测试**：`tests/svc.test.mjs` 的 `SVC-8`（日志兜底与尾部读取）、`SVC-9`（不报假成功）。
-- `subconscious-052`：`process_service`，匹配 `node.exe` 命令行含 `sub run --svc subconscious-052`，`optional: true`，`autoRestart: true`，日志 `C:\temp\fsj-logs\svc\subconscious-052.log`，心跳 `C:\temp\fsj-logs\svc\subconscious-052-heartbeat.json`，草稿目录 `C:\temp\fsj-logs\svc\subconscious-drafts\052\`。
+- `subconscious-052`：`process_service`，匹配 `node.exe` 命令行含 `sub run --svc subconscious-052`，`optional: true`，`autoRestart: true`，日志 `C:\temp\fsj-logs\svc\subconscious-052.log`，心跳 `C:\temp\fsj-logs\svc\subconscious-052.heartbeat.json`，草稿目录 `C:\temp\fsj-logs\svc\subconscious-drafts\052\`。
+- `subconscious-061`（2026-12-14 早班新增，061 正式试点）：`process_service`，匹配 `node.exe` 命令行含 `sub run --svc subconscious-061`，`optional: true`，`autoRestart: true`，日志 `C:\temp\fsj-logs\svc\subconscious-061.log`，`sub.dbPath` 指向 061 据点 `workspace/memory/memory.db`（排除 `shots`、`public`、`renders`、`.state`、`mj-characters`、`portraits`、`hud-v3-avatars`、`xiuxian-shouhuling` 等纯出图与渲染目录）。
 
 ---
 
