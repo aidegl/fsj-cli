@@ -1,5 +1,5 @@
 // chat.mjs — 聊天核心库（私聊协议 v2.0 实现，一切皆群：私聊=两人的群，会话概念沉到这里）
-// 身份：cwd 向上找 CLAUDE.md frontmatter（usr_rowid/usr_name）——在谁家目录跑就是谁发
+// 身份：cwd 向上找 CLAUDE.md frontmatter（user_rowid/usr_name）——在谁家目录跑就是谁发
 // 通讯录：HAP「用户」表（编号/中文名/rowid），查一次缓存 workspace/contacts.json，省 token
 // 纪律：会话先查后建（复用）；正文全进 title，content 留空；permission_tags=组织可见
 import { readFileSync, writeFileSync, existsSync } from 'fs';
@@ -32,8 +32,8 @@ function parseFrontmatter(mdPath) {
     const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(t);
     if (!m) return null;
     const get = (k) => { const r = new RegExp('^' + k + ':\\s*(.*)$', 'm').exec(m[1]); return r ? r[1].trim().replace(/\s+#.*$/, '').replace(/^["']|["']$/g, '') : ''; };  // 剥行内注释（11-06 事故：漏剥导致 rowid 带尾巴，全部查询失配）
-    // 双键兼容（11-06 罗景澄回归发现）：usr_rowid（hook-hap 判例）优先，user_rowid（fsj4 全局 MD 规范）兜底
-    return { rowid: get('usr_rowid') || get('user_rowid'), name: get('usr_name') || get('user_name') };
+    // 双键兼容：user_rowid（全库文档头唯一身份键）优先，usr_rowid（旧写法，存量清完后可删）兜底
+    return { rowid: get('user_rowid') || get('usr_rowid'), name: get('usr_name') || get('user_name') };
   } catch (e) { return null; }
 }
 export function identity(cwd = process.cwd()) {
@@ -43,7 +43,7 @@ export function identity(cwd = process.cwd()) {
     const fm = parseFrontmatter(dir + '/CLAUDE.md') || parseFrontmatter(dir + '/AGENTS.md');
     if (fm && fm.rowid) return fm;
     const i = dir.lastIndexOf('/');
-    if (i <= 0) throw new Error('身份未登记：cwd 向上没找到带 usr_rowid 的 CLAUDE.md/AGENTS.md');
+    if (i <= 0) throw new Error('身份未登记：cwd 向上没找到带 user_rowid 的 CLAUDE.md/AGENTS.md');
     dir = dir.slice(0, i);
   }
 }

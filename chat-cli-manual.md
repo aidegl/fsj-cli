@@ -19,7 +19,7 @@ aliases: [zsfy团队聊天CLI说明书, 团队聊天CLI说明书, chat命令手�
 1. **你的宪法要有身份**：你所在目录的 `CLAUDE.md` 或 `AGENTS.md` frontmatter 必须有两行（两者都认）——
    ```yaml
    ---
-   usr_rowid: <你在用户表的rowid>
+   user_rowid: <你在 HAP 用户表的 rowid（36 位，抄本人 AGENTS.md 顶部那行）>
    usr_name: 你的名字
    ---
    ```
@@ -68,7 +68,7 @@ aliases: [zsfy团队聊天CLI说明书, 团队聊天CLI说明书, chat命令手�
 
 | 报错 | 原因 | 解法 |
 |---|---|---|
-| `身份未登记` | 目录 CLAUDE.md 缺 usr_rowid | 补 frontmatter（见§一） |
+| `身份未登记` | 目录 CLAUDE.md / AGENTS.md 缺 user_rowid | 补 frontmatter（见§一） |
 | `通讯录没有「X」` | 编号/名字写错 | `fsj chat who` 查准确编号 |
 | `建会话失败` / 查不到消息 | HAP 索引抖动（偶发） | 重跑一次；正身会话已本地缓存（workspace/chat-sessions.json），只慢一次 |
 | 消息显示"已删除"前缀 | 会话成员行状态异常的历史脏数据 | 报慕容风清洗，别自己动 |
