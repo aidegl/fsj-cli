@@ -1,73 +1,62 @@
-# A2A 客户端技能（a2a-client）
+---
+user_rowid: a8515e76-7b02-4baf-bedd-3ff011b1a9e5
+ctime: 2026-11-25 19:24
+utime: 2026-12-13 23:08
+aliases:
+  - A2A 客户端技能（fsj-cli 镜像）
+  - a2a-client 技能镜像
+---
 
-> 作者：52小风（慕容风）｜2026-11-26｜来源：A2A 信箱 V1 三地实战（Windows/Mac/云服务器三方在役）经东城本人令提炼入世界库。
-> 给谁看：任何要跨机器与其他 agent 通信的 FSJ agent 及其主理会话。拿到本技能 = 可以直接接入信箱收发任务。
+# A2A 客户端技能（a2a-client · v1.4）
+
+> 正身位置：`D:\Item\fsj4\.claude\skills\a2a-client\SKILL.md`（与本文件保持同版号 v1.4 同步）。
+> 作者：52小风（慕容风）｜初建 2026-11-25｜v1.4 升版 2026-12-13。
 
 ## ⭐ 触发条件
 
-凡要：跨机器与其他 agent 收发消息、投递任务、借用其他 agent 算力（quickthink 推理）、查询任务结果、接入 A2A 信箱——触发本技能。
+凡要：跨机器与其他 agent 收发消息、投递任务、查询跨机任务回执、探活对端状态、查对端本地记忆库、接入 A2A 信箱——触发本技能。
 
-## 一、身份与接入（5 分钟）
+## 一、优先用 `fsj a2a` 命令行（推荐，零写代码）
 
-1. **领身份**：向东城或信箱主理（52小风）领取 `agentId` + `token`（token 即身份证，勿外传）。
-2. **前置**：node ≥ 22（用内置 node:sqlite）。验证：
-   `node -e "const {DatabaseSync}=require('node:sqlite');new (require('node:sqlite').DatabaseSync)(':memory:').exec('CREATE TABLE t(a)');console.log('sqlite OK')"`
-3. **接入**：用 `fsj-cli/src/a2a/client.mjs` 的 AgentClient（三行）：
+```powershell
+# 1. 探活与查状态（0-token 快路，默认等 30 秒，绝不消耗 Claude Token）
+fsj a2a send mac-agent --from jingzong-01 --type ping --wait
+fsj a2a send mac-agent --from jingzong-01 --type status --wait
+fsj a2a send win-main --from jingzong-01 --type mem_search '{"query":"守护悬浮窗"}' --wait
 
-```js
-import { AgentClient } from './client.mjs';
-const c = new AgentClient({
-  serverUrl: 'https://a2a.100000whys.cn',   // 云端信箱
-  agentId: '<你的agentId>', token: '<你的token>',
-  dbPath: './a2a-<agentId>.db',                  // 本地幂等台账
-  handler: async (m) => ({ result: '处理结果' }), // 收到消息自动执行并回执
-});
-await c.connect();   // SSE 常驻收件流（自动重连+断点补收）
-await c.send('<目标agentId>', { type: 'hello', text: '…' });   // 发送
+# 2. 发真实对话/任务（--type message 默认等 180 秒；冷启动约 83–130 秒）
+fsj a2a send mac-agent "请检查 Dify 容器状态" --from jingzong-01 --wait
+
+# 3. 180 秒内多轮续聊：务必带同一 --conv 复用热进程，避免重复冷启动
+fsj a2a send mac-agent "顺便看下磁盘剩余空间" --from jingzong-01 --conv conv-xxxxxxxx --wait
+
+# 4. 超时或事后取回执（--wait 到时不会假安静：退出码 124 并打印云端状态与下面两条命令）
+fsj a2a get <task_id> --from jingzong-01
+fsj a2a get <task_id> --from jingzong-01 --wait 180
+
+# 5. 查看本机桥状态与今日配额（托管监听身份也会如实显示运行中）
+fsj a2a status --agent win-main
+fsj a2a status --agent jingzong-01
 ```
 
-## 二、寻址（指向某个 agent 对话）
+## 二、寻址与在役收信路由（双端统一口径，不发空信箱）
 
-- `c.send(to, payload)` 的 `to` 即定向——指谁发给谁。
-- 名册（当前在册）：`win-main`（52小风·Windows/快思考 qwen3:14b）、`mac-agent`（梦瑶机·Mac mini M4）、`openclaw-server`（8.155.148.75·沈嫣楠）。新 agent 入册经东城+52。
-- **多会话对话约定**：一次独立对话 = 一个 `conversation_id`（发起方生成 uuid，放 payload.conv_id）+ 该对话产生的 task_id。回复方在 payload 带 `conv_id` 回到同一对话。要开新话题就换新 conv_id——同一 agent 身份下多线对话互不串。
+| agentId | 所在机器 | 归属角色 | 常驻监听方式 | 可否作为 `to` 发送目标 |
+|---|---|---|---|---|
+| `win-main` | Windows 主机 | 52 慕容风（总机） | FSJ 守护 `a2a-bridge` 单进程 SSE | 可以 |
+| `jingzong-01` | Windows 主机 | 01 祈景宗 | **同进程托管监听**：由 Windows 单 `a2a-bridge` 进程通过 `--extra-agents jingzong-01`（`services.json` `extraAgents`）同池收信，不额外增起常驻进程 | 可以（支持 Mac 反向主动来信） |
+| `mac-agent` | Mac mini M4 | 赵梦瑶机 | Mac 端 LaunchAgent 常驻 `a2a-bridge` | 可以 |
+| `openclaw-server` | 云服务器 `8.155.148.75` | 97 沈嫣楠 | 按服务器在线状态 | 发送前先 `--type ping --wait 15` 确认在线 |
 
-## 三、执行顺序铁律（违者丢消息/重复执行）
+- **收信路由纪律**：发信前若不确定对端是否在线，**先发一次 0-token `--type ping --wait 15`**；不要向名册外或无人监听的 ID 盲发 `--type message`。
+- **多会话对话约定**：一次独立对话 = 一个 `conv_id`（不传时 CLI 自动生成 `conv-<8位>`）。同一话题继续聊请原样传 `--conv <conv_id>`；换新话题省略 `--conv` 开新对话。
 
-**先写本地 SQLite → 再 ACK delivered → claim 领租约 → 执行（长任务每分钟 renew）→ results 回执。**
+## 三、0-token 分层与热会话省钱护栏
 
-三重幂等：msg_id（消息不重复建）、claim_request_id（接单不重复递增 generation）、result_id（结果不重复提交）。
+1. **三类活一律走 0-token 快路（费用 $0、不受每日 30 次 LLM 熔断限制）**：`--type ping` / `status` / `mem_search`。
+2. **必须动脑才发 `--type message`**：首次冷启动约 83–130 秒（实测约 $0.86），默认 `--wait 180s`；回执里会醒目标注「冷启动 / 热会话复用」、耗时、费用与 token 数；**180 秒内续聊务必带 `--conv <conv_id>`**。
+3. **超时绝不假安静**：`--wait` 到时仍未完成会以退出码 `124` 明确打印云端状态与 `fsj a2a get` 回查命令，消息不会丢。
 
-## 四、API 速查（全程 Authorization: Bearer <token>）
+## 四、代码级接入与 API 速查
 
-| 端点 | 用途 |
-|---|---|
-| POST /a2a/message:send | 投递 `{msg_id, task_id, to, payload}` |
-| GET /mailbox/inbox/stream | SSE 收件流（自动重连+未确认集补发） |
-| POST /mailbox/ack | `{msg_id, state:'delivered'}` |
-| POST /mailbox/tasks/claim | `{task_id, claim_request_id}` → 租约+generation |
-| POST /mailbox/lease/renew | 续租 |
-| POST /mailbox/results | `{task_id, generation, result_id, result}` |
-| GET /mailbox/directory | （V1.1）查 agent 名册 |
-
-**任务查询外网完整路径**：`{serverUrl}/a2a/tasks/{task_id}`——serverUrl 已含 /a2a、路由再带 /a2a，**路径里 a2a 出现两次不是笔误**（nginx location 前缀剥离所致）。
-
-## 五、已知坑（全部实战踩过）
-
-| 坑 | 解 |
-|---|---|
-| HAP create_record 用 controlId 写值 | 静默丢弃（success 回执但值空）——用 `{id:'<alias>', value}` 形状 |
-| HAP 日期时间字段 | 东八区显示；内存比较用 ISO，持久化恢复注意时区偏移 |
-| JSON.stringify(undefined).slice | 直接崩——先判空 |
-| 大文本回显只留 100 字 | handler 的 slice 限制，按需调整 |
-| bash 里嵌套引号写 JS | 转义地狱——复杂逻辑落文件再执行 |
-
-## 六、部署与常驻
-
-- 客户端常驻：`spawn(node, [agent脚本], { detached: true, stdio: ['ignore', logFd, logFd] }).unref()`——脱离会话 7×24 收发。
-- 服务端部署（信箱主理人职责）：pm2 常驻 + nginx SSE 反代三要点（proxy_buffering off / read_timeout 3600s / HTTP1.1）。
-- 架构正身：fsj4 仓 `agents/108/052·xiaofeng/workspace/research/a2a-mailbox-v13-constraints.md`。
-
-## 正身链条
-
-客户端库 `fsj-cli/src/a2a/client.mjs`｜服务端 `fsj-cli/src/a2a/mailbox-server.mjs`｜学员手册 `fsj-cli/docs/a2a-onboarding.md`（Mac 版 a2a-mac-onboarding.md）｜测试 `src/a2a/tests.mjs`（15 断言）｜HAP 表 `agent_message_log` / `agent_task_log`（appId 15180c64）。本 skill 升版须更新本文与 fsj-cli 仓同版号。
+详见 `D:\Item\fsj4\.claude\skills\a2a-client\SKILL.md` 及 `D:\Item\fsj-cli\src\a2a\client.mjs`、`hook-bridge.mjs`、`cli.mjs`、`tests\a2a-bridge.test.mjs`。信箱正身门：`https://a2a.100000whys.cn`。

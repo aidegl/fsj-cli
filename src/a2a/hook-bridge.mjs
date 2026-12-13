@@ -405,6 +405,7 @@ export class A2AHookBridge {
     agentId,
     token,
     dbPath,
+    extraAgents = [],
     storeDbPath = null,
     memDbPath = null,
     maxTurns = 6,
@@ -443,23 +444,38 @@ export class A2AHookBridge {
       token,
       dbPath,
       leaseSeconds,
-      handler: (m) => this.handleMessage(m),
+      handler: (m) => this.handleMessage(m, this.agentId),
     });
+    this.clients = [this.client];
+    for (const ex of Array.isArray(extraAgents) ? extraAgents : []) {
+      if (!ex || !ex.agentId || !ex.token || ex.agentId === this.agentId) continue;
+      this.clients.push(new AgentClient({
+        serverUrl: this.serverUrl,
+        agentId: ex.agentId,
+        token: ex.token,
+        dbPath: ex.dbPath || `${dbPath}.${ex.agentId}.db`,
+        leaseSeconds,
+        handler: (m) => this.handleMessage(m, ex.agentId),
+      }));
+    }
+    this.listeningAgents = this.clients.map((c) => c.agentId);
   }
 
   async start() {
-    return this.client.connect();
+    if (this.clients.length === 1) return this.client.connect();
+    return Promise.all(this.clients.map((c) => c.connect()));
   }
 
   stop() {
     if (typeof this.llmInvoker?.close === 'function') this.llmInvoker.close();
-    this.client.close();
+    for (const c of this.clients) c.close();
     this.store.close();
   }
 
-  // 单条消息处理器（也可被单测直接调用或由 SSE 推送触发）
-  async handleMessage(m) {
+  // 单条消息处理器（也可被单测直接调用或由 SSE 推送触发；receiverAgentId 支持单进程多身份收信）
+  async handleMessage(m, receiverAgentId = this.agentId) {
     const t0 = performance.now();
+    const targetAgent = receiverAgentId || this.agentId;
     const payload = parseIncomingPayload(m.payload);
     const convId = String(payload.conv_id || m.task_id || m.msg_id);
     const tenantId = String(payload.tenant_id || 'internal');
@@ -481,7 +497,7 @@ export class A2AHookBridge {
           const mdb = openMemDb(dbFile);
           try {
             const s = searchDocs(mdb, { query: q, limit: Number(payload.limit || 5) });
-            resObj = { ok: true, route: 'fast_local', agent: this.agentId, conv_id: convId, llm_tokens: 0, search: s };
+            resObj = { ok: true, route: 'fast_local', agent: targetAgent, conv_id: convId, llm_tokens: 0, search: s };
           } finally {
             mdb.close();
           }
@@ -490,7 +506,8 @@ export class A2AHookBridge {
         resObj = {
           ok: true,
           route: 'fast_script',
-          agent: this.agentId,
+          agent: targetAgent,
+          listening_agents: this.listeningAgents,
           conv_id: convId,
           uptime_s: Math.round((this.nowMs() - this.startedAt) / 1000),
           llm_tokens: 0,
@@ -501,7 +518,7 @@ export class A2AHookBridge {
         resObj = {
           ok: true,
           route: 'fast_script',
-          agent: this.agentId,
+          agent: targetAgent,
           conv_id: convId,
           type,
           pong: true,
@@ -513,7 +530,7 @@ export class A2AHookBridge {
       const elapsed = Math.round(performance.now() - t0);
       this.store.logEvent({
         msgId: m.msg_id, taskId: m.task_id, convId, fromAgent, tenantId, route,
-        durationMs: elapsed, summary: `0-token ${type}`,
+        durationMs: elapsed, summary: `0-token ${type} -> ${targetAgent}`,
       });
       return { result: JSON.stringify(resObj) };
     }
@@ -533,7 +550,7 @@ export class A2AHookBridge {
           circuit_broken: true,
           code: gate.code,
           conv_id: convId,
-          agent: this.agentId,
+          agent: targetAgent,
           llm_tokens: 0,
           message: gate.reason,
         }),
@@ -543,7 +560,7 @@ export class A2AHookBridge {
     // 构造精简无头单轮提示词（压缩上下文、减少无谓 token 消耗）
     const userText = String(payload.text || payload.prompt || payload.question || '').trim();
     const compactPrompt = [
-      `[A2A 入站消息] from=${fromAgent} conv_id=${convId} turn=${gate.turn}/${this.store.maxTurns}`,
+      `[A2A 入站消息] from=${fromAgent} to=${targetAgent} conv_id=${convId} turn=${gate.turn}/${this.store.maxTurns}`,
       this.systemContext ? `[身份约束] ${this.systemContext}` : null,
       `要求：简洁直接回答对方问题，不要发无意义的礼貌客套句；若无需继续往返请明确收尾。`,
       `内容：${userText}`,
@@ -551,7 +568,7 @@ export class A2AHookBridge {
 
     let llmOut;
     try {
-      llmOut = await this.llmInvoker({ prompt: compactPrompt, sessionId: gate.session_id, convId, fromAgent, payload });
+      llmOut = await this.llmInvoker({ prompt: compactPrompt, sessionId: gate.session_id, convId, fromAgent, targetAgent, payload });
     } catch (err) {
       const elapsed = Math.round(performance.now() - t0);
       this.store.logEvent({
@@ -578,7 +595,7 @@ export class A2AHookBridge {
       result: JSON.stringify({
         ok: true,
         route: 'llm_wake',
-        agent: this.agentId,
+        agent: targetAgent,
         conv_id: convId,
         session_id: sid,
         warm_hit: Boolean(llmOut.warmHit),

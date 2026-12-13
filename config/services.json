@@ -10,6 +10,7 @@
       "shortLabel": "A2A",
       "kind": "a2a_bridge",
       "agentId": "win-main",
+      "extraAgents": ["jingzong-01"],
       "port": null,
       "pidFile": "C:/temp/fsj-logs/a2a-bridge/win-main.pid",
       "logFile": "C:/temp/fsj-logs/a2a-bridge/win-main.log",

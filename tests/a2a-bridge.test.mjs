@@ -6,7 +6,19 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+
+function runCliAsync(args, opts = {}) {
+  return new Promise((resolveRun, rejectRun) => {
+    const child = spawn(process.execPath, args, { ...opts, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => { stdout += d.toString('utf8'); });
+    child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
+    child.on('error', rejectRun);
+    child.on('close', (status) => resolveRun({ status, stdout, stderr }));
+  });
+}
 
 import { A2AHookBridge, WarmClaudePool } from '../src/a2a/hook-bridge.mjs';
 import { initSchema, openMemDb } from '../src/mem/schema.mjs';
@@ -460,3 +472,176 @@ test('A2A-7: WarmClaudePool reuses warm worker on turn 2, tracks delta cost, sup
     pool.closeAll();
   }
 });
+
+test('A2A-8: send --wait timeout reports cloud state + exit 124 (never silent), and fsj a2a get fetches reply with cold/warm & cost info', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fsj-a2a-t8-'));
+  const fsjBin = fileURLToPath(new URL('../bin/fsj.mjs', import.meta.url));
+  const tasks = new Map();
+  let seq = 0;
+
+  const srv = createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8');
+      const body = raw ? JSON.parse(raw) : {};
+      if (req.method === 'POST' && url.pathname === '/a2a/message:send') {
+        seq++;
+        const tid = body.task_id;
+        tasks.set(tid, { task_id: tid, state: 'running', generation: 1, lease_until: '2026-12-13T23:59:00Z', result: '', error: '' });
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, message: { msg_id: body.msg_id, task_id: tid, seq, state: 'queued' } }));
+        return;
+      }
+      if (req.method === 'GET' && url.pathname.startsWith('/a2a/tasks/')) {
+        const tid = decodeURIComponent(url.pathname.slice('/a2a/tasks/'.length));
+        const t = tasks.get(tid);
+        if (!t) { res.writeHead(404, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: 'not_found' })); return; }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ task: t }));
+        return;
+      }
+      res.writeHead(404); res.end();
+    });
+  });
+
+  await new Promise((ok) => srv.listen(0, '127.0.0.1', ok));
+  const port = srv.address().port;
+  const cfgPath = join(dir, 'a2a.json');
+  writeFileSync(cfgPath, JSON.stringify({ serverUrl: `http://127.0.0.1:${port}`, agents: { 'jingzong-01': 'tok-01', 'win-main': 'tok-win' } }));
+
+  try {
+    // 1. send --wait 1 在远端仍在 running 时不能 exit 0 假安静：必须退出 124 + 显示云端状态 + 给出 fsj a2a get 回查命令
+    const rTimeout = await runCliAsync([
+      fsjBin, 'a2a', 'send', 'mac-agent', '请检查系统',
+      '--from', 'jingzong-01', '--task', 'a2a-slow1', '--conv', 'conv-slow1',
+      '--wait', '1', '--config', cfgPath,
+    ]);
+    assert.equal(rTimeout.status, 124, `timeout 应返回 124，实际=${rTimeout.status} stdout=${rTimeout.stdout} stderr=${rTimeout.stderr}`);
+    assert.match(rTimeout.stdout, /超时/);
+    assert.match(rTimeout.stdout, /当前云端状态：running/);
+    assert.match(rTimeout.stdout, /fsj a2a get a2a-slow1 --from jingzong-01/);
+    assert.match(rTimeout.stdout, /--wait 180/);
+
+    // 2. 模拟远端 1.1s 后完成，验证 fsj a2a get --wait 4 能续等并打印冷启/耗时/费用/正文与 180s 复用提示
+    setTimeout(() => {
+      tasks.set('a2a-slow1', {
+        task_id: 'a2a-slow1',
+        state: 'completed',
+        generation: 1,
+        result: JSON.stringify({
+          ok: true,
+          route: 'llm_wake',
+          agent: 'mac-agent',
+          conv_id: 'conv-slow1',
+          warm_hit: false,
+          model: 'claude-sonnet-5-5',
+          turn: 1,
+          max_turns: 6,
+          duration_ms: 129600,
+          cost_usd: 0.86,
+          usage: { input_tokens: 109000, output_tokens: 420, cache_read_input_tokens: 249000 },
+          reply: 'Mac 系统自检全部正常',
+        }),
+      });
+    }, 1100);
+
+    const rGetWait = await runCliAsync([
+      fsjBin, 'a2a', 'get', 'a2a-slow1', '--from', 'jingzong-01', '--wait', '4', '--config', cfgPath,
+    ]);
+    assert.equal(rGetWait.status, 0, rGetWait.stderr);
+    assert.match(rGetWait.stdout, /云端状态=completed/);
+    assert.match(rGetWait.stdout, /冷启动/);
+    assert.match(rGetWait.stdout, /129\.6s/);
+    assert.match(rGetWait.stdout, /\$0\.8600/);
+    assert.match(rGetWait.stdout, /Mac 系统自检全部正常/);
+    assert.match(rGetWait.stdout, /--conv conv-slow1/);
+
+    // 3. 事后直接 fsj a2a get（不带 --wait）秒取已完成回执
+    const rGetNow = await runCliAsync([
+      fsjBin, 'a2a', 'get', 'a2a-slow1', '--from', 'jingzong-01', '--config', cfgPath, '--json',
+    ]);
+    assert.equal(rGetNow.status, 0, rGetNow.stderr);
+    const parsed = JSON.parse(rGetNow.stdout);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.terminal, true);
+    assert.equal(parsed.parsed_result.reply, 'Mac 系统自检全部正常');
+  } finally {
+    srv.close();
+    cleanupDir(dir);
+  }
+});
+
+test('A2A-9: single A2AHookBridge hosts extraAgents (win-main + jingzong-01) and status recognizes hosted alias', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fsj-a2a-t9-'));
+  const mb = await startMockMailbox();
+  const receivedTargets = [];
+
+  const bridge = new A2AHookBridge({
+    serverUrl: mb.url,
+    agentId: 'win-main',
+    token: 'tok-win',
+    dbPath: join(dir, 'win-main-client.db'),
+    extraAgents: [
+      { agentId: 'jingzong-01', token: 'tok-jgz', dbPath: join(dir, 'jingzong-01-client.db') },
+    ],
+    storeDbPath: join(dir, 'win-main-bridge.db'),
+    alertLogPath: join(dir, 'alerts.jsonl'),
+    llmInvoker: async ({ targetAgent, prompt }) => {
+      receivedTargets.push(targetAgent);
+      return { text: `answered-by-${targetAgent}`, sessionId: `sid-${targetAgent}`, durationMs: 12, costUsd: 0.01, usage: { input_tokens: 10, output_tokens: 5 } };
+    },
+  });
+
+  bridge.start();
+  await Promise.all([mb.waitStream('win-main'), mb.waitStream('jingzong-01')]);
+
+  try {
+    // 1. 0-token status 发给 jingzong-01 → 同进程接听并返回 listening_agents
+    mb.push('jingzong-01', { msg_id: 'm-01-st', task_id: 't-01-st', from: 'mac-agent', to: 'jingzong-01', payload: { type: 'status' } });
+    const tSt = await mb.waitTaskDone('t-01-st');
+    const stObj = JSON.parse(tSt.result);
+    assert.equal(stObj.ok, true);
+    assert.equal(stObj.agent, 'jingzong-01');
+    assert.deepEqual(stObj.listening_agents, ['win-main', 'jingzong-01']);
+
+    // 2. 真实消息分别发给 win-main 和 jingzong-01 → 同一进程各自应答
+    mb.push('win-main', { msg_id: 'm-wm', task_id: 't-wm', from: 'mac-agent', to: 'win-main', payload: { conv_id: 'c-wm', text: '给总机' } });
+    mb.push('jingzong-01', { msg_id: 'm-01', task_id: 't-01', from: 'mac-agent', to: 'jingzong-01', payload: { conv_id: 'c-01', text: '给01' } });
+    const rWm = JSON.parse((await mb.waitTaskDone('t-wm')).result);
+    const r01 = JSON.parse((await mb.waitTaskDone('t-01')).result);
+    assert.equal(rWm.agent, 'win-main');
+    assert.equal(rWm.reply, 'answered-by-win-main');
+    assert.equal(r01.agent, 'jingzong-01');
+    assert.equal(r01.reply, 'answered-by-jingzong-01');
+    assert.equal(receivedTargets.includes('win-main'), true);
+    assert.equal(receivedTargets.includes('jingzong-01'), true);
+
+    // 3. 验证 CLI status 对 hosted alias 的识别
+    const rtDir = join(dir, 'rt');
+    mkdirSync(rtDir, { recursive: true });
+    writeFileSync(join(rtDir, 'win-main.pid'), String(process.pid));
+    writeFileSync(join(rtDir, 'win-main.meta.json'), JSON.stringify({ hostAgent: 'win-main', extraAgents: ['jingzong-01'], listeningAgents: ['win-main', 'jingzong-01'] }));
+    writeFileSync(join(rtDir, 'jingzong-01.alias.json'), JSON.stringify({
+      agentId: 'jingzong-01',
+      hostAgent: 'win-main',
+      pidFile: join(rtDir, 'win-main.pid'),
+      logFile: join(rtDir, 'win-main.log'),
+      bridgeDb: join(dir, 'win-main-bridge.db'),
+    }));
+    const cfgPath = join(dir, 'a2a.json');
+    writeFileSync(cfgPath, JSON.stringify({ serverUrl: mb.url, agents: { 'win-main': 'tok-win', 'jingzong-01': 'tok-jgz' } }));
+    const fsjBin = fileURLToPath(new URL('../bin/fsj.mjs', import.meta.url));
+    const stOut = await runCliAsync([fsjBin, 'a2a', 'status', '--agent', 'jingzong-01', '--config', cfgPath], {
+      env: { ...process.env, FSJ_A2A_RUNTIME_DIR: rtDir },
+    });
+    assert.equal(stOut.status, 0, stOut.stderr);
+    assert.match(stOut.stdout, /由 win-main 多身份桥同进程托管监听/);
+  } finally {
+    bridge.stop();
+    await mb.close();
+    cleanupDir(dir);
+  }
+});
+

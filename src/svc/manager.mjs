@@ -363,6 +363,7 @@ export async function startService(svcId, { configPath = null, waitMs = 6000 } =
         '--max-daily', String(s.maxDailyCalls || 30),
       ];
       if (s.memDb && existsSync(s.memDb)) args.push('--mem-db', s.memDb);
+      if (Array.isArray(s.extraAgents) && s.extraAgents.length) args.push('--extra-agents', s.extraAgents.join(','));
       execFileSync(process.execPath, args, { encoding: 'utf8', timeout: 15000, windowsHide: true });
     } else if (s.kind === 'chrome_cdp' || s.kind === 'process_service') {
       if (s.logFile) {
