@@ -15,11 +15,17 @@ export const L1_LOCKED_TABLES = new Set([
   'field_aliases',
   'query_telemetry',
   'schema_migrations',
+  'subconscious_insights',
+  'subconscious_tasks',
+  'subconscious_reminders',
+  'subconscious_guard_log',
+  'subconscious_digests',
 ]);
 
 export const VALID_SQL_TYPES = new Set(['TEXT', 'INTEGER', 'REAL', 'BLOB', 'NUMERIC']);
 export const VALID_ORIGINS = new Set(['hap_auto', 'org_std', 'agent_custom']);
 export const VALID_STRATEGIES = new Set(['fts5', 'short_like', 'l2_sql', 'tree_path', 'dify']);
+export const VALID_REMINDER_FEEDBACK = new Set(['useful', 'irrelevant', 'rework_avoided']);
 export const IDENT_RE = /^[a-z][a-z0-9_]{0,62}$/;
 
 export function nowIso8() {
@@ -252,6 +258,91 @@ export const DEFAULT_FIELD_ALIASES = [
   ['content_hash', 'dify', 'dify_synced_hash', 'Dify知识库', 'Dify 增量同步比对摘要'],
 ];
 
+export function ensureSubconsciousTables(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS subconscious_insights (
+      id TEXT PRIMARY KEY,
+      agent_id TEXT NOT NULL,
+      source_path TEXT NOT NULL,
+      source_hash TEXT NOT NULL,
+      title TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      keywords TEXT NOT NULL DEFAULT '[]',
+      category TEXT NOT NULL DEFAULT 'pitfall' CHECK (category IN ('pitfall', 'lesson', 'rule', 'experience')),
+      model TEXT NOT NULL DEFAULT 'qwen3:14b',
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
+      useful_count INTEGER NOT NULL DEFAULT 0,
+      irrelevant_count INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_sub_ins_source ON subconscious_insights(source_path, status);
+
+    CREATE TABLE IF NOT EXISTS subconscious_tasks (
+      id TEXT PRIMARY KEY,
+      agent_id TEXT NOT NULL,
+      session_id TEXT,
+      task_text TEXT NOT NULL,
+      reminders_count INTEGER NOT NULL DEFAULT 0,
+      detected_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_sub_task_session ON subconscious_tasks(session_id, detected_at);
+
+    CREATE TABLE IF NOT EXISTS subconscious_reminders (
+      id TEXT PRIMARY KEY,
+      agent_id TEXT NOT NULL,
+      task_id TEXT NOT NULL,
+      session_id TEXT,
+      task_text TEXT NOT NULL,
+      insight_id TEXT,
+      source_doc_id TEXT,
+      source_path TEXT,
+      title TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'pitfall' CHECK (category IN ('pitfall', 'lesson', 'rule', 'experience')),
+      match_score REAL NOT NULL DEFAULT 0.0,
+      delivered_at TEXT NOT NULL,
+      feedback TEXT CHECK (feedback IS NULL OR feedback IN ('useful', 'irrelevant', 'rework_avoided')),
+      feedback_note TEXT,
+      feedback_at TEXT,
+      is_test INTEGER NOT NULL DEFAULT 0 CHECK (is_test IN (0, 1))
+    );
+    CREATE INDEX IF NOT EXISTS idx_sub_rem_task ON subconscious_reminders(task_id, is_test);
+    CREATE INDEX IF NOT EXISTS idx_sub_rem_fb ON subconscious_reminders(is_test, feedback);
+
+    CREATE TABLE IF NOT EXISTS subconscious_guard_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ts TEXT NOT NULL,
+      agent_id TEXT NOT NULL,
+      light TEXT NOT NULL CHECK (light IN ('red', 'yellow', 'green')),
+      action TEXT NOT NULL,
+      target_path TEXT NOT NULL,
+      decision TEXT NOT NULL CHECK (decision IN ('blocked', 'draft_only', 'allowed')),
+      reason TEXT NOT NULL,
+      draft_path TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_sub_guard_light ON subconscious_guard_log(light, ts);
+
+    CREATE TABLE IF NOT EXISTS subconscious_digests (
+      agent_id TEXT NOT NULL,
+      source_path TEXT NOT NULL,
+      source_hash TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('ok', 'empty', 'error')),
+      insight_count INTEGER NOT NULL DEFAULT 0,
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      ts TEXT NOT NULL,
+      PRIMARY KEY (agent_id, source_path)
+    );
+  `);
+  // 早期试点库可能已建表但缺列：无损补列
+  const insCols = db.prepare('PRAGMA table_info("subconscious_insights")').all().map((c) => c.name);
+  if (!insCols.includes('useful_count')) db.exec('ALTER TABLE subconscious_insights ADD COLUMN useful_count INTEGER NOT NULL DEFAULT 0;');
+  if (!insCols.includes('irrelevant_count')) db.exec('ALTER TABLE subconscious_insights ADD COLUMN irrelevant_count INTEGER NOT NULL DEFAULT 0;');
+  const remCols = db.prepare('PRAGMA table_info("subconscious_reminders")').all().map((c) => c.name);
+  if (!remCols.includes('session_id')) db.exec('ALTER TABLE subconscious_reminders ADD COLUMN session_id TEXT;');
+  if (!remCols.includes('insight_id')) db.exec('ALTER TABLE subconscious_reminders ADD COLUMN insight_id TEXT;');
+}
+
 export function ensureV2Governance(db) {
   const ts = nowIso8();
   const regCols = db.prepare('PRAGMA table_info("schema_registry")').all().map((c) => c.name);
@@ -304,9 +395,11 @@ export function ensureV2Governance(db) {
     WHERE action = 'search' AND (strategy IS NULL OR strategy = '');
   `);
 
+  ensureSubconsciousTables(db);
+
   db.prepare(`
-    INSERT INTO mem_config (key, value, updated_at) VALUES ('schema_version', '2.0.0', ?)
-    ON CONFLICT(key) DO UPDATE SET value='2.0.0', updated_at=excluded.updated_at
+    INSERT INTO mem_config (key, value, updated_at) VALUES ('schema_version', '2.1.0', ?)
+    ON CONFLICT(key) DO UPDATE SET value='2.1.0', updated_at=excluded.updated_at
   `).run(ts);
 }
 
@@ -323,7 +416,7 @@ export function initSchema(db, { agentId, rootDir, includePaths = [], excludeDir
   upsertCfg.run('root_dir', String(rootDir), ts);
   upsertCfg.run('include_paths', JSON.stringify(includePaths), ts);
   upsertCfg.run('exclude_dirs', JSON.stringify(excludeDirs), ts);
-  upsertCfg.run('schema_version', '2.0.0', ts);
+  upsertCfg.run('schema_version', '2.1.0', ts);
 
   const seedReg = db.prepare(`
     INSERT OR IGNORE INTO schema_registry

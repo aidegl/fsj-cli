@@ -25,7 +25,10 @@ import { readAgentMemOverview } from '../src/mem/overview.mjs';
 import {
   addCausal,
   listFieldAliases,
+  listReminders,
   migrateSchemaV2,
+  recordReminder,
+  recordReminderFeedback,
   resolveCanonicalKey,
   upsertFieldAlias,
   addField,
@@ -485,11 +488,11 @@ test('M3-1: Schema v2 four-attribute governance (origin/immutable/confidence), f
     assert.equal(resolveCanonicalKey(db2, { sourceSystem: 'frontmatter', rawName: 'user_rowid' }), 'agent_rowid');
     db2.close();
 
-    // 只读聚合模块验证：四性字段 + 香农熵 > 0 + 控熵总分 0..100 + 零写入
+    // 只读聚合模块验证：四性字段 + 香农熵 > 0 + 废除白送分后无真实提醒反馈即 0 分 + 零写入
     const ov = readAgentMemOverview({ id: '061', label: '061 测试', dbPath });
     assert.equal(ov.ok, true);
-    assert.equal(ov.schema_version, '2.0.0');
-    assert.ok(ov.entropy_score >= 0 && ov.entropy_score <= 100);
+    assert.equal(ov.schema_version, '2.1.0');
+    assert.equal(ov.entropy_score, 0, '未发生真实提醒与反馈前，绝不白送分');
     assert.ok(ov.search_strategies.shannon_entropy > 0, '三种策略检索应产生非零香农熵');
     assert.equal(ov.search_strategies.fts5, 1);
     assert.equal(ov.search_strategies.short_like, 1);
@@ -502,6 +505,71 @@ test('M3-1: Schema v2 four-attribute governance (origin/immutable/confidence), f
     assert.equal(ownerField.immutable, false);
     assert.equal(ownerField.canonical_key, 'agent_rowid');
     assert.ok(ownerField.confidence >= 0 && ownerField.confidence <= 1);
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test('M4-1: zero free points on empty DB + tables + 5 causal rows + test searches; score rises only on real reminder feedback', () => {
+  const { dir, root, dbPath } = makeFixture();
+  try {
+    const db = openMemDb(dbPath);
+    initSchema(db, { agentId: '052-rubric', rootDir: root, includePaths: ['.claude/skills', 'workspace/notes'], excludeDirs: ['node_modules'] });
+    indexDocs(db);
+    db.close();
+
+    // 1. 建完业务表 + 手填 5 条因果（含 3 条证伪）+ 跑 10 次无任务归属测试搜索
+    createBizTable(dbPath, { tableName: 'work_orders', columns: ['title:TEXT', 'status:TEXT'], origin: 'agent_custom' });
+    const db2 = openMemDb(dbPath);
+    for (let i = 1; i <= 5; i++) {
+      addCausal(db2, {
+        agentId: '052-rubric',
+        source: `手填原因${i}`,
+        target: `手填结果${i}`,
+        status: i <= 3 ? 'rejected' : 'validated',
+        confidence: 0.9,
+      });
+    }
+    for (let i = 0; i < 6; i++) searchDocs(db2, { query: '防皱眉柔化' });
+    for (let i = 0; i < 4; i++) searchDocs(db2, { query: '压测' });
+
+    const h0 = computeFieldHealth(db2);
+    assert.equal(h0.summary.entropy_score, 0, '建表 + 手填5条因果 + 10次测试搜索，真实分必须严格为 0');
+
+    // 2. 测试提醒（isTest=true）即使标 useful/rework_avoided 也绝不刷分
+    const tr = recordReminder(db2, {
+      agentId: '052-rubric',
+      taskId: 'test-run-1',
+      taskText: '测试刷分',
+      title: '测试提醒',
+      summary: '不计入真分',
+      isTest: true,
+    });
+    recordReminderFeedback(db2, { id: tr.id, feedback: 'rework_avoided', note: '测试' });
+    assert.equal(computeFieldHealth(db2).summary.entropy_score, 0, '测试提醒不得刷分');
+
+    // 3. 真实任务递送 3 条提醒，未反馈前仍为 0 分
+    const r1 = recordReminder(db2, { agentId: '052-rubric', taskId: 'task-real-01', taskText: '打包场景包', title: '防皱眉参数', summary: '不要把柔化开满' });
+    const r2 = recordReminder(db2, { agentId: '052-rubric', taskId: 'task-real-01', taskText: '打包场景包', title: '缓存指纹', summary: '产物须带内容哈希' });
+    const r3 = recordReminder(db2, { agentId: '052-rubric', taskId: 'task-real-01', taskText: '打包场景包', title: '无关旧经验', summary: '仅作噪音对照' });
+    assert.equal(computeFieldHealth(db2).summary.entropy_score, 0, '只递提醒不确认有用不得得分');
+
+    // 4. 记真实反馈：1 条避开返工 + 1 条有用 + 1 条无关 → 分数真实上升且战绩字段准确
+    recordReminderFeedback(db2, { id: r1.id, feedback: 'rework_avoided', note: '挡住一次返工' });
+    recordReminderFeedback(db2, { id: r2.id, feedback: 'useful', note: '省了查文档时间' });
+    recordReminderFeedback(db2, { id: r3.id, feedback: 'irrelevant', note: '与本次无关' });
+    assert.equal(listReminders(db2, { taskId: 'task-real-01' }).length, 3);
+    db2.close();
+
+    const ov = readAgentMemOverview({ id: '052', label: '052 慕容风', dbPath });
+    assert.equal(ov.ok, true);
+    assert.ok(ov.entropy_score > 0 && ov.entropy_score < 50, `早期 3 条真实反馈应为温和真实分，实得 ${ov.entropy_score}`);
+    assert.equal(ov.reminders.delivered, 3);
+    assert.equal(ov.reminders.useful, 2);
+    assert.equal(ov.reminders.rework_avoided, 1);
+    assert.equal(ov.reminders.irrelevant, 1);
+    assert.equal(ov.reminders.pending, 0);
+    assert.equal(ov.reminders.items.length, 3);
   } finally {
     cleanupDir(dir);
   }

@@ -68,9 +68,15 @@ export function readAgentMemOverview({ id = 'unknown', label = '', dbPath }) {
       schema_version: cfg.schemaVersion,
       ts: nowIso8(),
       entropy_score: s.entropy_score,
+      score_model: s.score_model || 'real_reminder_value_v1',
       schema_norm_pct: s.schema_norm_pct,
       schema_norm_rate: s.schema_norm_rate,
       avg_confidence: s.avg_confidence,
+      reminders: {
+        ...(s.reminders || { delivered: 0, judged: 0, useful: 0, rework_avoided: 0, irrelevant: 0, pending: 0, test_count: 0, useful_rate: null }),
+        items: health.reminder_items || [],
+      },
+      subconscious: s.subconscious || { insights_active: 0, red_blocked: 0, yellow_drafts: 0, green_allowed: 0 },
       tiers: {
         l1: s.l1_locked,
         l2: s.l2_biz,

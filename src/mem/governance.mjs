@@ -6,9 +6,11 @@ import {
   L1_LOCKED_TABLES,
   DEFAULT_FIELD_ALIASES,
   VALID_STRATEGIES,
+  VALID_REMINDER_FEEDBACK,
   assertIdent,
   assertOrigin,
   assertSqlType,
+  ensureSubconsciousTables,
   ensureV2Governance,
   nowIso8,
   today8,
@@ -360,6 +362,180 @@ export function computeSearchStrategies(db) {
   };
 }
 
+// 真实提醒与反馈统计（仅统计 is_test=0 且带真实 task_id 的实战提醒；测试搜索与测试提醒不计分）
+export function computeReminderStats(db, { recentLimit = 30 } = {}) {
+  if (!tableExists(db, 'subconscious_reminders')) {
+    return {
+      delivered: 0,
+      judged: 0,
+      useful: 0,
+      rework_avoided: 0,
+      irrelevant: 0,
+      pending: 0,
+      test_count: 0,
+      useful_rate: null,
+      items: [],
+    };
+  }
+  const agg = db.prepare(`
+    SELECT
+      SUM(CASE WHEN is_test = 0 AND trim(coalesce(task_id, '')) != '' THEN 1 ELSE 0 END) AS delivered,
+      SUM(CASE WHEN is_test = 0 AND trim(coalesce(task_id, '')) != '' AND feedback IS NOT NULL THEN 1 ELSE 0 END) AS judged,
+      SUM(CASE WHEN is_test = 0 AND trim(coalesce(task_id, '')) != '' AND feedback IN ('useful', 'rework_avoided') THEN 1 ELSE 0 END) AS useful,
+      SUM(CASE WHEN is_test = 0 AND trim(coalesce(task_id, '')) != '' AND feedback = 'rework_avoided' THEN 1 ELSE 0 END) AS rework_avoided,
+      SUM(CASE WHEN is_test = 0 AND trim(coalesce(task_id, '')) != '' AND feedback = 'irrelevant' THEN 1 ELSE 0 END) AS irrelevant,
+      SUM(CASE WHEN is_test = 0 AND trim(coalesce(task_id, '')) != '' AND feedback IS NULL THEN 1 ELSE 0 END) AS pending,
+      SUM(CASE WHEN is_test = 1 THEN 1 ELSE 0 END) AS test_count
+    FROM subconscious_reminders
+  `).get();
+
+  const delivered = Number(agg?.delivered || 0);
+  const judged = Number(agg?.judged || 0);
+  const useful = Number(agg?.useful || 0);
+  const reworkAvoided = Number(agg?.rework_avoided || 0);
+  const irrelevant = Number(agg?.irrelevant || 0);
+  const pending = Number(agg?.pending || 0);
+  const testCount = Number(agg?.test_count || 0);
+  const usefulRate = judged > 0 ? Number((useful / judged).toFixed(3)) : null;
+
+  const items = db.prepare(`
+    SELECT id, agent_id, task_id, session_id, task_text, insight_id, source_doc_id, source_path, title, summary, category,
+           match_score, delivered_at, feedback, feedback_note, feedback_at, is_test
+    FROM subconscious_reminders
+    WHERE is_test = 0
+    ORDER BY delivered_at DESC
+    LIMIT ?
+  `).all(recentLimit);
+
+  return {
+    delivered,
+    judged,
+    useful,
+    rework_avoided: reworkAvoided,
+    irrelevant,
+    pending,
+    test_count: testCount,
+    useful_rate: usefulRate,
+    items,
+  };
+}
+
+// 真实实战总分（0..100）：彻底废除建表白送 35 分与手填因果白送 30 分。
+// 仅按真实任务的提醒有用命中率（最多 60 分）＋ 帮避开返工累计（最多 40 分）计分；无真实反馈即为 0 分。
+export function computeRealValueScore(reminderStats) {
+  const delivered = Number(reminderStats?.delivered || 0);
+  const judged = Number(reminderStats?.judged || 0);
+  const useful = Number(reminderStats?.useful || 0);
+  const reworkAvoided = Number(reminderStats?.rework_avoided || 0);
+  if (delivered <= 0 || judged <= 0 || useful <= 0) return 0;
+
+  const usefulRate = useful / judged;
+  const usefulPart = usefulRate * Math.min(1, useful / 10) * 60;
+  const reworkPart = Math.min(1, reworkAvoided / 5) * (0.5 + 0.5 * usefulRate) * 40;
+  return Math.max(0, Math.min(100, Math.round(usefulPart + reworkPart)));
+}
+
+export function recordReminder(db, {
+  agentId,
+  taskId,
+  taskText,
+  sessionId = null,
+  insightId = null,
+  sourceDocId = null,
+  sourcePath = null,
+  title,
+  summary,
+  category = 'pitfall',
+  matchScore = 0,
+  isTest = false,
+}) {
+  ensureSubconsciousTables(db);
+  if (!taskId || !String(taskId).trim()) throw new Error('task_id 不能为空');
+  if (!title || !String(title).trim()) throw new Error('提醒 title 不能为空');
+  const id = 'REM-' + randomUUID().slice(0, 8);
+  const ts = nowIso8();
+  const cleanCat = ['pitfall', 'lesson', 'rule', 'experience'].includes(category) ? category : 'pitfall';
+  db.prepare(`
+    INSERT INTO subconscious_reminders
+      (id, agent_id, task_id, session_id, task_text, insight_id, source_doc_id, source_path, title, summary, category, match_score, delivered_at, is_test)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    id,
+    String(agentId || 'unknown'),
+    String(taskId).trim(),
+    sessionId ? String(sessionId) : null,
+    String(taskText || '').slice(0, 500),
+    insightId ? String(insightId) : null,
+    sourceDocId ? String(sourceDocId) : null,
+    sourcePath ? String(sourcePath) : null,
+    String(title).trim().slice(0, 200),
+    String(summary || '').trim().slice(0, 600),
+    cleanCat,
+    Number(matchScore || 0),
+    ts,
+    isTest ? 1 : 0
+  );
+  return { id, agent_id: String(agentId || 'unknown'), task_id: String(taskId).trim(), session_id: sessionId ? String(sessionId) : null, title: String(title).trim().slice(0, 200), delivered_at: ts, is_test: isTest ? 1 : 0 };
+}
+
+// 反馈闭环：有用/避开返工给对应经验加权；累计被判无关 3 次的经验自动归档，不再递出
+export const IRRELEVANT_ARCHIVE_THRESHOLD = 3;
+
+export function recordReminderFeedback(db, { id, feedback, note = '' }) {
+  ensureSubconsciousTables(db);
+  const fb = String(feedback || '').trim();
+  if (!VALID_REMINDER_FEEDBACK.has(fb)) {
+    throw new Error(`非法反馈 "${feedback}"：仅允许 useful（有用）/ irrelevant（无关）/ rework_avoided（避开一次返工）`);
+  }
+  const row = db.prepare('SELECT * FROM subconscious_reminders WHERE id = ?').get(id);
+  if (!row) throw new Error(`未找到提醒记录 "${id}"`);
+  const ts = nowIso8();
+  db.prepare(`
+    UPDATE subconscious_reminders
+    SET feedback = ?, feedback_note = ?, feedback_at = ?
+    WHERE id = ?
+  `).run(fb, String(note || '').slice(0, 500), ts, id);
+
+  let insight = null;
+  if (row.insight_id) {
+    if (fb === 'irrelevant') {
+      db.prepare(`
+        UPDATE subconscious_insights
+        SET irrelevant_count = irrelevant_count + 1,
+            status = CASE WHEN irrelevant_count + 1 >= ? THEN 'archived' ELSE status END,
+            updated_at = ?
+        WHERE id = ?
+      `).run(IRRELEVANT_ARCHIVE_THRESHOLD, ts, row.insight_id);
+    } else {
+      db.prepare(`
+        UPDATE subconscious_insights
+        SET useful_count = useful_count + 1, updated_at = ?
+        WHERE id = ?
+      `).run(ts, row.insight_id);
+    }
+    insight = db.prepare('SELECT id, status, useful_count, irrelevant_count FROM subconscious_insights WHERE id = ?').get(row.insight_id) || null;
+  }
+  return { id, prev_feedback: row.feedback, feedback: fb, feedback_note: String(note || ''), feedback_at: ts, insight };
+}
+
+export function listReminders(db, { taskId = null, feedback = null, includeTest = false, limit = 50 } = {}) {
+  if (!tableExists(db, 'subconscious_reminders')) return [];
+  const where = [];
+  const params = [];
+  if (!includeTest) where.push('is_test = 0');
+  if (taskId) { where.push('task_id = ?'); params.push(taskId); }
+  if (feedback === 'pending') where.push('feedback IS NULL');
+  else if (feedback) { where.push('feedback = ?'); params.push(feedback); }
+  params.push(Number(limit) || 50);
+  const sql = `
+    SELECT * FROM subconscious_reminders
+    ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+    ORDER BY delivered_at DESC
+    LIMIT ?
+  `;
+  return db.prepare(sql).all(...params);
+}
+
 export function computeFieldHealth(db, { readOnly = false } = {}) {
   const since30d = new Date(Date.now() + 8 * 3600 * 1000 - 30 * 86400 * 1000).toISOString().slice(0, 10);
   const regRows = db.prepare('SELECT * FROM schema_registry ORDER BY tier, table_name, column_name').all();
@@ -534,10 +710,8 @@ export function computeFieldHealth(db, { readOnly = false } = {}) {
   const l3Count = activeFields.filter((f) => f.tier === 'L3_exp').length;
   const deadExpCount = activeFields.filter((f) => f.tier === 'L3_exp' && f.search_hits_30d === 0 && f.total_events_30d === 0).length;
 
-  // 搜索策略分布与香农熵
+  // 搜索策略分布与香农熵（只读结构诊断项，不计入真价值总分）
   const strategies = computeSearchStrategies(db);
-
-  // 表层自进化控熵评分（0..100）：Schema 规范度 40% + 搜索策略多样性 30% + 因果链与证伪严谨度 30%
   const structuredRatio = activeFields.length > 0 ? (l1Count + l2Count) / activeFields.length : 1;
   const nonDeadRatio = activeFields.length > 0 ? 1 - (deadExpCount / activeFields.length) : 1;
   const avgConfidence = activeFields.length > 0
@@ -545,15 +719,23 @@ export function computeFieldHealth(db, { readOnly = false } = {}) {
     : 0;
   const schemaNormRate = Number((structuredRatio * 0.5 + nonDeadRatio * 0.25 + avgConfidence * 0.25).toFixed(3));
 
-  const searchDiversityScore = strategies.total > 0
-    ? Math.min(1, strategies.shannon_norm * 0.7 + Math.min(1, strategies.total / 20) * 0.3)
-    : 0;
+  // 真实战绩评分（0..100）：废除建表/手填因果/测试搜索白送分，仅由真实任务提醒反馈与避开返工决定
+  const reminderStats = computeReminderStats(db);
+  const entropyScore = computeRealValueScore(reminderStats);
 
-  const causalGrowthScore = cStat.total > 0
-    ? Math.min(1, Math.min(1, cStat.total / 5) * 0.5 + Math.min(1, cStat.rejected / 3) * 0.5)
+  // 潜意识沉淀与红黄绿灯拦截只读统计
+  const insightsCount = tableExists(db, 'subconscious_insights')
+    ? Number(db.prepare("SELECT COUNT(*) AS c FROM subconscious_insights WHERE status = 'active'").get()?.c || 0)
     : 0;
-
-  const entropyScore = Math.round((schemaNormRate * 0.4 + searchDiversityScore * 0.3 + causalGrowthScore * 0.3) * 100);
+  const guardStats = tableExists(db, 'subconscious_guard_log')
+    ? db.prepare(`
+        SELECT
+          SUM(CASE WHEN light = 'red' AND decision = 'blocked' THEN 1 ELSE 0 END) AS red_blocked,
+          SUM(CASE WHEN light = 'yellow' AND decision = 'draft_only' THEN 1 ELSE 0 END) AS yellow_drafts,
+          SUM(CASE WHEN light = 'green' AND decision = 'allowed' THEN 1 ELSE 0 END) AS green_allowed
+        FROM subconscious_guard_log
+      `).get()
+    : { red_blocked: 0, yellow_drafts: 0, green_allowed: 0 };
 
   // M2 验收进度汇总（真实检索轮次 >=20、已证伪因果边 >=3、verified 文档 Dify 同步数）
   const searchEventsRow = db.prepare("SELECT COUNT(*) AS c FROM query_telemetry WHERE action='search' AND column_name IN ('title', 'exp_dify_chunk_score') OR (action='search' AND table_name != 'system_documents')").get();
@@ -576,8 +758,25 @@ export function computeFieldHealth(db, { readOnly = false } = {}) {
       schema_norm_rate: schemaNormRate,
       schema_norm_pct: Math.round(schemaNormRate * 100),
       entropy_score: entropyScore,
+      score_model: 'real_reminder_value_v1',
       entropy_pruned_ratio: nonL1Count > 0 ? Number((depCount / nonL1Count).toFixed(3)) : 0,
       search_strategies: strategies,
+      reminders: {
+        delivered: reminderStats.delivered,
+        judged: reminderStats.judged,
+        useful: reminderStats.useful,
+        rework_avoided: reminderStats.rework_avoided,
+        irrelevant: reminderStats.irrelevant,
+        pending: reminderStats.pending,
+        test_count: reminderStats.test_count,
+        useful_rate: reminderStats.useful_rate,
+      },
+      subconscious: {
+        insights_active: insightsCount,
+        red_blocked: Number(guardStats?.red_blocked || 0),
+        yellow_drafts: Number(guardStats?.yellow_drafts || 0),
+        green_allowed: Number(guardStats?.green_allowed || 0),
+      },
       causal_total: cStat.total,
       causal_validated: cStat.validated,
       causal_supported: cStat.supported,
@@ -596,6 +795,7 @@ export function computeFieldHealth(db, { readOnly = false } = {}) {
     },
     aliases,
     causal_items: causalRows,
+    reminder_items: reminderStats.items,
     fields,
   };
 }

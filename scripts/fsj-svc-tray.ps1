@@ -9,6 +9,7 @@
   [string]$CaptureEvoMain = "",
   [string]$CaptureEvoSchema = "",
   [string]$CaptureEvoCausal = "",
+  [string]$CaptureEvoReminder = "",
   [string]$DefaultEvoAgent = ""
 )
 
@@ -151,7 +152,7 @@ public static class FsjSmoothDrag {
 }
 "@ -ErrorAction Stop
 
-$isCapture = ($CaptureCollapsed -ne "" -or $CaptureExpanded -ne "" -or $CaptureAlertLog -ne "" -or $CaptureEvoMain -ne "" -or $CaptureEvoSchema -ne "" -or $CaptureEvoCausal -ne "")
+$isCapture = ($CaptureCollapsed -ne "" -or $CaptureExpanded -ne "" -or $CaptureAlertLog -ne "" -or $CaptureEvoMain -ne "" -or $CaptureEvoSchema -ne "" -or $CaptureEvoCausal -ne "" -or $CaptureEvoReminder -ne "")
 $mutex = $null
 if (-not $isCapture) {
   $createdNew = $false
@@ -834,7 +835,7 @@ $xaml = @"
                       <TextBlock x:Name="EvoScoreVal" Text="--" Foreground="$($theme.colors.lightGreen)" FontFamily="$($theme.metrics.monoFamily)" FontSize="26" FontWeight="Bold" VerticalAlignment="Bottom"/>
                       <TextBlock x:Name="EvoScoreUnit" Text=" /100" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.monoFamily)" FontSize="12.5" VerticalAlignment="Bottom" Margin="2,0,0,4"/>
                     </StackPanel>
-                    <Border x:Name="EvoScoreBadge" Background="#3352D4B0" BorderBrush="#B352D4B0" BorderThickness="1" CornerRadius="9" Padding="7,1" HorizontalAlignment="Right" Margin="0,3,0,0" ToolTip="控熵等级：稳态·优 ≥80 ｜ 进化·良 60–79 ｜ 待收敛 &lt;60">
+                    <Border x:Name="EvoScoreBadge" Background="#3352D4B0" BorderBrush="#B352D4B0" BorderThickness="1" CornerRadius="9" Padding="7,1" HorizontalAlignment="Right" Margin="0,3,0,0" ToolTip="真实实战分：仅按真实任务提醒有用率与帮避开返工累计，建表与测试搜索不加分（实效·优 ≥80 ｜ 实效·良 50–79 ｜ 起步积累 1–49 ｜ 待实战验证 0）">
                       <TextBlock x:Name="EvoScoreBadgeText" Text="加载中" Foreground="$($theme.colors.lightGreen)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11.5" FontWeight="SemiBold"/>
                     </Border>
                   </StackPanel>
@@ -854,6 +855,37 @@ $xaml = @"
                 <Border BorderThickness="2,0,0,0" BorderBrush="$($theme.colors.boundaryBar)" Padding="9,2,0,2">
                   <TextBlock x:Name="EvoProfileBoundary" Text="加载中…" Foreground="$($theme.colors.textSecondary)" FontFamily="$($theme.metrics.fontFamily)" FontSize="12.5" TextWrapping="Wrap" LineHeight="19"/>
                 </Border>
+              </StackPanel>
+            </Border>
+
+            <!-- 真实提醒战绩三列主条（唯一计分来源：真实提醒 / 确认有用 / 帮避开返工） -->
+            <Border x:Name="KpiCardReminder" Background="$($theme.colors.rowBg)" BorderBrush="$($theme.colors.scoreCardBorder)" BorderThickness="1" CornerRadius="10" Padding="11,8" Margin="0,0,0,8" Cursor="Hand" ToolTip="点击展开真实提醒战绩与反馈记录（测试提醒不计分）">
+              <StackPanel>
+                <DockPanel LastChildFill="False" Margin="0,0,0,5">
+                  <TextBlock x:Name="RemBarTitle" Text="真实提醒战绩（仅此计分）" Foreground="$($theme.colors.accentGold)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11.5" FontWeight="SemiBold" DockPanel.Dock="Left"/>
+                  <TextBlock x:Name="RemBarSub" Text="待实战验证" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="11" DockPanel.Dock="Right"/>
+                </DockPanel>
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="8"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="8"/>
+                    <ColumnDefinition Width="*"/>
+                  </Grid.ColumnDefinitions>
+                  <StackPanel Grid.Column="0">
+                    <TextBlock x:Name="RemDeliveredLbl" Text="真实提醒次数" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="10.5"/>
+                    <TextBlock x:Name="RemDeliveredVal" Text="0" Foreground="$($theme.colors.textPrimary)" FontFamily="$($theme.metrics.monoFamily)" FontSize="18" FontWeight="Bold"/>
+                  </StackPanel>
+                  <StackPanel Grid.Column="2">
+                    <TextBlock x:Name="RemUsefulLbl" Text="确认有用次数" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="10.5"/>
+                    <TextBlock x:Name="RemUsefulVal" Text="0" Foreground="$($theme.colors.lightGreen)" FontFamily="$($theme.metrics.monoFamily)" FontSize="18" FontWeight="Bold"/>
+                  </StackPanel>
+                  <StackPanel Grid.Column="4">
+                    <TextBlock x:Name="RemReworkLbl" Text="帮避开返工次数" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="10.5"/>
+                    <TextBlock x:Name="RemReworkVal" Text="0" Foreground="$($theme.colors.accentGold)" FontFamily="$($theme.metrics.monoFamily)" FontSize="18" FontWeight="Bold"/>
+                  </StackPanel>
+                </Grid>
               </StackPanel>
             </Border>
 
@@ -958,7 +990,7 @@ $xaml = @"
                 </ControlTemplate>
               </Button.Template>
               <DockPanel LastChildFill="False" VerticalAlignment="Center">
-                <TextBlock x:Name="EvoFooterHint" Text="▸ 展开下钻抽屉：Schema 置信度 / 因果链" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="12" VerticalAlignment="Center" DockPanel.Dock="Left"/>
+                <TextBlock x:Name="EvoFooterHint" Text="▸ 展开下钻抽屉：提醒战绩 / Schema 字段 / 因果链" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.fontFamily)" FontSize="12" VerticalAlignment="Center" DockPanel.Dock="Left"/>
                 <TextBlock x:Name="EvoFooterTime" Text="--:-- 同步" Foreground="$($theme.colors.textMuted)" FontFamily="$($theme.metrics.monoFamily)" FontSize="12" VerticalAlignment="Center" DockPanel.Dock="Right"/>
               </DockPanel>
             </Button>
@@ -969,11 +1001,16 @@ $xaml = @"
             <DockPanel LastChildFill="True">
               <DockPanel DockPanel.Dock="Top" LastChildFill="False" Margin="0,0,0,8">
                 <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
-                  <Button x:Name="EvoTabSchema" Content="Schema 字段与置信度" Style="{StaticResource DrawerTabBtn}" Margin="0,0,14,0"/>
-                  <Button x:Name="EvoTabCausal" Content="因果链（证伪/验证）" Style="{StaticResource DrawerTabBtn}"/>
+                  <Button x:Name="EvoTabReminder" Content="提醒战绩" Style="{StaticResource DrawerTabBtn}" Margin="0,0,12,0"/>
+                  <Button x:Name="EvoTabSchema" Content="Schema 字段" Style="{StaticResource DrawerTabBtn}" Margin="0,0,12,0"/>
+                  <Button x:Name="EvoTabCausal" Content="因果链" Style="{StaticResource DrawerTabBtn}"/>
                 </StackPanel>
                 <Button x:Name="BtnCloseEvoDrawer" Content="收起" Style="{StaticResource GhostLinkBtn}" DockPanel.Dock="Right" VerticalAlignment="Top"/>
               </DockPanel>
+
+              <ScrollViewer x:Name="EvoReminderPane" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                <StackPanel x:Name="EvoReminderList" Margin="0,0,8,0"/>
+              </ScrollViewer>
 
               <DockPanel x:Name="EvoSchemaPane" Visibility="Visible" LastChildFill="True">
                 <Grid DockPanel.Dock="Top" Margin="0,0,10,5">
@@ -1052,6 +1089,15 @@ $EvoScoreUnit         = $win.FindName("EvoScoreUnit")
 $EvoScoreBadge        = $win.FindName("EvoScoreBadge")
 $EvoScoreBadgeText    = $win.FindName("EvoScoreBadgeText")
 $EvoScoreSub          = $win.FindName("EvoScoreSub")
+$KpiCardReminder      = $win.FindName("KpiCardReminder")
+$RemBarTitle          = $win.FindName("RemBarTitle")
+$RemBarSub            = $win.FindName("RemBarSub")
+$RemDeliveredLbl      = $win.FindName("RemDeliveredLbl")
+$RemDeliveredVal      = $win.FindName("RemDeliveredVal")
+$RemUsefulLbl         = $win.FindName("RemUsefulLbl")
+$RemUsefulVal         = $win.FindName("RemUsefulVal")
+$RemReworkLbl         = $win.FindName("RemReworkLbl")
+$RemReworkVal         = $win.FindName("RemReworkVal")
 $KpiRow0              = $win.FindName("KpiRow0")
 $KpiRow2              = $win.FindName("KpiRow2")
 $KpiCardSchema        = $win.FindName("KpiCardSchema")
@@ -1082,9 +1128,12 @@ $BtnOpenEvoDrawer     = $win.FindName("BtnOpenEvoDrawer")
 $EvoFooterHint        = $win.FindName("EvoFooterHint")
 $EvoFooterTime        = $win.FindName("EvoFooterTime")
 $EvoDrawer            = $win.FindName("EvoDrawer")
+$EvoTabReminder       = $win.FindName("EvoTabReminder")
 $EvoTabSchema         = $win.FindName("EvoTabSchema")
 $EvoTabCausal         = $win.FindName("EvoTabCausal")
 $BtnCloseEvoDrawer    = $win.FindName("BtnCloseEvoDrawer")
+$EvoReminderPane      = $win.FindName("EvoReminderPane")
+$EvoReminderList      = $win.FindName("EvoReminderList")
 $EvoSchemaPane        = $win.FindName("EvoSchemaPane")
 $SchemaHdrCol0        = $win.FindName("SchemaHdrCol0")
 $SchemaHdrCol1        = $win.FindName("SchemaHdrCol1")
@@ -1121,6 +1170,10 @@ Set-Aid $EvoProfileBoundary "FsjHud.Evo.Profile.Boundary"
 Set-Aid $EvoScoreVal        "FsjHud.Evo.ScoreVal"
 Set-Aid $EvoScoreBadgeText  "FsjHud.Evo.ScoreBadge"
 Set-Aid $EvoScoreSub        "FsjHud.Evo.ScoreSub"
+Set-Aid $RemDeliveredVal    "FsjHud.Evo.Reminder.Delivered"
+Set-Aid $RemUsefulVal       "FsjHud.Evo.Reminder.Useful"
+Set-Aid $RemReworkVal       "FsjHud.Evo.Reminder.ReworkAvoided"
+Set-Aid $RemBarSub          "FsjHud.Evo.Reminder.Sub"
 Set-Aid $KpiSchemaVal       "FsjHud.Evo.Kpi.SchemaVal"
 Set-Aid $KpiSchemaSub       "FsjHud.Evo.Kpi.SchemaSub"
 Set-Aid $KpiStratVal        "FsjHud.Evo.Kpi.StrategyVal"
@@ -1134,6 +1187,7 @@ Set-Aid $TierTitle          "FsjHud.Evo.TierTitle"
 Set-Aid $TierRight          "FsjHud.Evo.TierRight"
 Set-Aid $EvoFooterTime      "FsjHud.Evo.FooterTime"
 Set-Aid $BtnOpenEvoDrawer   "FsjHud.Evo.BtnOpenDrawer"
+Set-Aid $EvoTabReminder     "FsjHud.Evo.Drawer.TabReminder"
 Set-Aid $EvoTabSchema       "FsjHud.Evo.Drawer.TabSchema"
 Set-Aid $EvoTabCausal       "FsjHud.Evo.Drawer.TabCausal"
 Set-Aid $BtnCloseEvoDrawer  "FsjHud.Evo.Drawer.BtnClose"
@@ -1294,6 +1348,11 @@ function Apply-FontScale([string]$sizeKey, [bool]$persist = $false) {
   $EvoScoreUnit.FontSize = Tp "secondary" 11.5
   $EvoScoreBadgeText.FontSize = Tp "badge" 10.5
 
+  $RemBarTitle.FontSize = Tp "secondary" 11.5
+  $RemBarSub.FontSize = Tp "badge" 10.5
+  foreach ($rl in @($RemDeliveredLbl, $RemUsefulLbl, $RemReworkLbl)) { $rl.FontSize = Tp "badge" 10.5 }
+  foreach ($rv in @($RemDeliveredVal, $RemUsefulVal, $RemReworkVal)) { $rv.FontSize = Tp "kpiValue" 17.0 }
+
   $KpiRow0.Height = New-Object System.Windows.GridLength([double]$p.kpiH)
   $KpiRow2.Height = New-Object System.Windows.GridLength([double]$p.kpiH)
   foreach ($lbl in @($KpiSchemaLbl, $KpiStratLbl, $KpiCausalLbl, $KpiDocsLbl)) { $lbl.FontSize = Tp "secondary" 11.5 }
@@ -1309,6 +1368,7 @@ function Apply-FontScale([string]$sizeKey, [bool]$persist = $false) {
   $EvoFooterHint.FontSize = Tp "secondary" 11.5
   $EvoFooterTime.FontSize = Tp "secondary" 11.5
   $EvoDrawer.Height = [double]$p.drawerH
+  $EvoTabReminder.FontSize = Tp "body" 12.0
   $EvoTabSchema.FontSize = Tp "body" 12.0
   $EvoTabCausal.FontSize = Tp "body" 12.0
   $BtnCloseEvoDrawer.FontSize = Tp "badge" 10.5
@@ -1395,20 +1455,25 @@ function Set-ActiveMode([string]$mode, [bool]$persist = $false) {
 
 function Set-EvoDrawerTab([string]$tab) {
   $script:evoDrawerTab = $tab
-  if ($tab -eq "schema") {
-    $EvoTabSchema.Foreground = Brush $theme.colors.accentGold
-    $EvoTabSchema.BorderBrush = Brush $theme.colors.accentGold
-    $EvoTabCausal.Foreground = Brush $theme.colors.textSecondary
-    $EvoTabCausal.BorderBrush = [System.Windows.Media.Brushes]::Transparent
-    $EvoSchemaPane.Visibility = "Visible"
-    $EvoCausalPane.Visibility = "Collapsed"
-  } else {
+  foreach ($tb in @($EvoTabReminder, $EvoTabSchema, $EvoTabCausal)) {
+    $tb.Foreground = Brush $theme.colors.textSecondary
+    $tb.BorderBrush = [System.Windows.Media.Brushes]::Transparent
+  }
+  $EvoReminderPane.Visibility = "Collapsed"
+  $EvoSchemaPane.Visibility = "Collapsed"
+  $EvoCausalPane.Visibility = "Collapsed"
+  if ($tab -eq "reminder") {
+    $EvoTabReminder.Foreground = Brush $theme.colors.accentGold
+    $EvoTabReminder.BorderBrush = Brush $theme.colors.accentGold
+    $EvoReminderPane.Visibility = "Visible"
+  } elseif ($tab -eq "causal") {
     $EvoTabCausal.Foreground = Brush $theme.colors.accentGold
     $EvoTabCausal.BorderBrush = Brush $theme.colors.accentGold
-    $EvoTabSchema.Foreground = Brush $theme.colors.textSecondary
-    $EvoTabSchema.BorderBrush = [System.Windows.Media.Brushes]::Transparent
-    $EvoSchemaPane.Visibility = "Collapsed"
     $EvoCausalPane.Visibility = "Visible"
+  } else {
+    $EvoTabSchema.Foreground = Brush $theme.colors.accentGold
+    $EvoTabSchema.BorderBrush = Brush $theme.colors.accentGold
+    $EvoSchemaPane.Visibility = "Visible"
   }
 }
 
@@ -1557,24 +1622,46 @@ function Render-EvoOverview($ov) {
   $bnd = if ($ov.boundary) { [string]$ov.boundary } else { "暂无能力边界说明" }
   $EvoProfileBoundary.Text = $bnd
 
-  # 控熵总分与等级徽章
+  # 真实实战总分与等级徽章（彻底废除建表/手填因果/测试搜索白送分）
   $sc = [int]$ov.entropy_score
   $EvoScoreVal.Text = "$sc"
   if ($sc -ge 80) {
     $EvoScoreVal.Foreground = Brush $theme.colors.lightGreen
     $EvoScoreBadge.Background = Brush "#213FA88E"; $EvoScoreBadge.BorderBrush = Brush "#4D3FA88E"
-    $EvoScoreBadgeText.Foreground = Brush $theme.colors.lightGreen; $EvoScoreBadgeText.Text = "稳态 · 优"
-  } elseif ($sc -ge 60) {
+    $EvoScoreBadgeText.Foreground = Brush $theme.colors.lightGreen; $EvoScoreBadgeText.Text = "实效 · 优"
+  } elseif ($sc -ge 50) {
     $EvoScoreVal.Foreground = Brush $theme.colors.accentGold
     $EvoScoreBadge.Background = Brush "#24C49776"; $EvoScoreBadge.BorderBrush = Brush "#66C49776"
-    $EvoScoreBadgeText.Foreground = Brush $theme.colors.accentGold; $EvoScoreBadgeText.Text = "进化 · 良"
-  } else {
+    $EvoScoreBadgeText.Foreground = Brush $theme.colors.accentGold; $EvoScoreBadgeText.Text = "实效 · 良"
+  } elseif ($sc -gt 0) {
     $EvoScoreVal.Foreground = Brush $theme.colors.lightYellow
     $EvoScoreBadge.Background = Brush "#26D99B43"; $EvoScoreBadge.BorderBrush = Brush "#66D99B43"
-    $EvoScoreBadgeText.Foreground = Brush $theme.colors.lightYellow; $EvoScoreBadgeText.Text = "待收敛"
+    $EvoScoreBadgeText.Foreground = Brush $theme.colors.lightYellow; $EvoScoreBadgeText.Text = "起步积累"
+  } else {
+    $EvoScoreVal.Foreground = Brush $theme.colors.textMuted
+    $EvoScoreBadge.Background = Brush "#1AF4EFE4"; $EvoScoreBadge.BorderBrush = Brush "#33F4EFE4"
+    $EvoScoreBadgeText.Foreground = Brush $theme.colors.textSecondary; $EvoScoreBadgeText.Text = "待实战验证"
   }
   $diffTxt = if ($null -eq $ov.docs.reconcile_diff) { "只读模式" } elseif ($ov.docs.reconcile_diff -eq 0) { "0 差集对齐" } else { "$($ov.docs.reconcile_diff) 差集待修" }
   $EvoScoreSub.Text = "SQLite · $diffTxt · v$($ov.schema_version)"
+
+  # 真实提醒战绩三列主条
+  $rm = $ov.reminders
+  $rmDelivered = if ($rm -and $null -ne $rm.delivered) { [int]$rm.delivered } else { 0 }
+  $rmUseful    = if ($rm -and $null -ne $rm.useful) { [int]$rm.useful } else { 0 }
+  $rmRework    = if ($rm -and $null -ne $rm.rework_avoided) { [int]$rm.rework_avoided } else { 0 }
+  $rmPending   = if ($rm -and $null -ne $rm.pending) { [int]$rm.pending } else { 0 }
+  $RemDeliveredVal.Text = "$rmDelivered"
+  $RemUsefulVal.Text    = "$rmUseful"
+  $RemReworkVal.Text    = "$rmRework"
+  if ($rmDelivered -eq 0) {
+    $RemBarSub.Text = "尚未在真活中递过提醒"
+  } elseif ($null -ne $rm.useful_rate) {
+    $uPct = [int][Math]::Round([double]$rm.useful_rate * 100)
+    $RemBarSub.Text = "有用率 $uPct%" + $(if ($rmPending -gt 0) { " · $rmPending 待反馈" } else { "" })
+  } else {
+    $RemBarSub.Text = "$rmPending 条待反馈"
+  }
 
   # 2x2 指标卡
   $KpiSchemaVal.Text = "$($ov.schema_norm_pct)%"
@@ -1606,10 +1693,107 @@ function Render-EvoOverview($ov) {
   $hm = if ($ov.ts -and $ov.ts.Length -ge 16) { $ov.ts.Substring(11, 5) } else { (Get-Date -Format "HH:mm") }
   $EvoFooterTime.Text = "$hm 同步"
 
-  # 抽屉切页 A：Schema 字段与置信度
+  # 抽屉切页 0：真实提醒战绩与反馈
+  $EvoReminderList.Children.Clear()
+  $remItems = if ($ov.reminders -and $ov.reminders.items) { @($ov.reminders.items) } else { @() }
+  if ($remItems.Count -eq 0) {
+    $emptyR = New-Object System.Windows.Controls.TextBlock
+    $emptyR.Text = "（暂无真实任务提醒记录；开新活命中历史踩坑后在此留痕）"
+    $emptyR.Foreground = Brush $theme.colors.textMuted
+    $emptyR.FontFamily = $theme.metrics.fontFamily
+    $emptyR.FontSize = Tp "secondary" 11.5
+    $emptyR.TextWrapping = "Wrap"
+    [void]$EvoReminderList.Children.Add($emptyR)
+  } else {
+    $rIdx = 0
+    foreach ($ri in $remItems) {
+      $rIdx += 1
+      $rc = New-Object System.Windows.Controls.Border
+      $rc.Background = Brush $theme.colors.rowBg
+      $rc.BorderBrush = Brush $theme.colors.rowBorder
+      $rc.BorderThickness = New-Object System.Windows.Thickness(1)
+      $rc.CornerRadius = New-Object System.Windows.CornerRadius(8)
+      $rc.Padding = New-Object System.Windows.Thickness(9, 7, 9, 7)
+      $rc.Margin = New-Object System.Windows.Thickness(0, 0, 0, 6)
+
+      $rdp = New-Object System.Windows.Controls.DockPanel; $rdp.LastChildFill = $true
+      $rBadge = New-Object System.Windows.Controls.Border
+      $rBadge.CornerRadius = New-Object System.Windows.CornerRadius(5)
+      $rBadge.Padding = New-Object System.Windows.Thickness(6, 2, 6, 2)
+      $rBadge.Margin = New-Object System.Windows.Thickness(0, 0, 8, 0)
+      $rBadge.VerticalAlignment = "Top"
+      $rBadge.BorderThickness = New-Object System.Windows.Thickness(1)
+      [System.Windows.Controls.DockPanel]::SetDock($rBadge, "Left")
+
+      $rbt = New-Object System.Windows.Controls.TextBlock
+      $rbt.FontFamily = $theme.metrics.fontFamily
+      $rbt.FontSize = Tp "badge" 10.5
+      $rbt.FontWeight = "SemiBold"
+      if ($ri.feedback -eq "rework_avoided") {
+        $rBadge.Background = Brush "#24C49776"; $rBadge.BorderBrush = Brush "#66C49776"
+        $rbt.Foreground = Brush $theme.colors.accentGold; $rbt.Text = "避返工"
+      } elseif ($ri.feedback -eq "useful") {
+        $rBadge.Background = Brush $theme.colors.badgeVerifiedBg; $rBadge.BorderBrush = Brush $theme.colors.badgeVerifiedBorder
+        $rbt.Foreground = Brush $theme.colors.lightGreen; $rbt.Text = "有用"
+      } elseif ($ri.feedback -eq "irrelevant") {
+        $rBadge.Background = Brush $theme.colors.badgeRefutedBg; $rBadge.BorderBrush = Brush $theme.colors.badgeRefutedBorder
+        $rbt.Foreground = Brush $theme.colors.textErrSoft; $rbt.Text = "无关"
+      } else {
+        $rBadge.Background = Brush "#1AF4EFE4"; $rBadge.BorderBrush = Brush "#33F4EFE4"
+        $rbt.Foreground = Brush $theme.colors.textSecondary; $rbt.Text = "待反馈"
+      }
+      $rBadge.Child = $rbt
+      [void]$rdp.Children.Add($rBadge)
+
+      $rCol = New-Object System.Windows.Controls.StackPanel
+      $rTitle = New-Object System.Windows.Controls.TextBlock
+      Set-Aid $rTitle "FsjHud.Evo.ReminderText.$rIdx"
+      $rTitle.Text = "$($ri.title)：$($ri.summary)"
+      $rTitle.Foreground = Brush $theme.colors.textPrimary
+      $rTitle.FontFamily = $theme.metrics.fontFamily
+      $rTitle.FontSize = Tp "secondary" 11.5
+      $rTitle.TextWrapping = "Wrap"
+      [void]$rCol.Children.Add($rTitle)
+
+      $delTs = ([string]$ri.delivered_at).Trim()
+      $delShort = if ($delTs.Length -ge 16) { $delTs.Substring(5, 11) -replace "T", " " } else { $delTs }
+      $rMeta = New-Object System.Windows.Controls.TextBlock
+      $rMeta.Text = "递送 $delShort" + $(if ($ri.feedback_note) { " · $($ri.feedback_note)" } else { "" })
+      $rMeta.Foreground = Brush $theme.colors.textSecondary
+      $rMeta.FontFamily = $theme.metrics.monoFamily
+      $rMeta.FontSize = [Math]::Round((Tp "secondary" 11.5) - 0.5, 1)
+      $rMeta.Margin = New-Object System.Windows.Thickness(0, 2, 0, 0)
+      [void]$rCol.Children.Add($rMeta)
+
+      [void]$rdp.Children.Add($rCol)
+      $rc.Child = $rdp
+      [void]$EvoReminderList.Children.Add($rc)
+    }
+  }
+
+  # 抽屉切页 A：Schema 字段与置信度（按表分组展示全量字段，不再截断前 24 条）
   $EvoSchemaList.Children.Clear()
-  $orderedFields = @($ov.fields | Sort-Object @{ Expression = { switch ($_.tier) { "L3_exp" { 0 } "L2_biz" { 1 } default { 2 } } } }, @{ Expression = { -$_.confidence } })
-  foreach ($f in ($orderedFields | Select-Object -First 24)) {
+  $groupedTables = @($ov.fields | Group-Object -Property table_name | Sort-Object @{ Expression = {
+    $hasNonL1 = ($_.Group | Where-Object { $_.tier -ne "L1_locked" }).Count -gt 0
+    if ($hasNonL1) { 0 } else { 1 }
+  } }, Name)
+  foreach ($grp in $groupedTables) {
+    $hdr = New-Object System.Windows.Controls.Border
+    $hdr.Background = Brush "#12F4EFE4"
+    $hdr.CornerRadius = New-Object System.Windows.CornerRadius(4)
+    $hdr.Padding = New-Object System.Windows.Thickness(6, 3, 6, 3)
+    $hdr.Margin = New-Object System.Windows.Thickness(0, 6, 0, 2)
+    $hdrTxt = New-Object System.Windows.Controls.TextBlock
+    $hdrTxt.Text = "$($grp.Name)（$($grp.Count) 字段）"
+    $hdrTxt.Foreground = Brush $theme.colors.accentGold
+    $hdrTxt.FontFamily = $theme.metrics.monoFamily
+    $hdrTxt.FontSize = Tp "badge" 10.5
+    $hdrTxt.FontWeight = "SemiBold"
+    $hdr.Child = $hdrTxt
+    [void]$EvoSchemaList.Children.Add($hdr)
+
+    $orderedFields = @($grp.Group | Sort-Object @{ Expression = { switch ($_.tier) { "L3_exp" { 0 } "L2_biz" { 1 } default { 2 } } } }, @{ Expression = { -$_.confidence } })
+    foreach ($f in $orderedFields) {
     $row = New-Object System.Windows.Controls.Border
     $row.BorderBrush = Brush $theme.colors.divider
     $row.BorderThickness = New-Object System.Windows.Thickness(0, 0, 0, 1)
@@ -1693,6 +1877,7 @@ function Render-EvoOverview($ov) {
 
     $row.Child = $grid
     [void]$EvoSchemaList.Children.Add($row)
+    }
   }
 
   # 抽屉切页 B：因果链（证伪 / 验证）
@@ -2136,8 +2321,10 @@ $BtnFontSize.Add_Click({
   $nextKey = $script:fontOrder[($idx + 1) % $script:fontOrder.Count]
   Apply-FontScale $nextKey $true
 })
+$EvoTabReminder.Add_Click({ Set-EvoDrawerTab "reminder" })
 $EvoTabSchema.Add_Click({ Set-EvoDrawerTab "schema" })
 $EvoTabCausal.Add_Click({ Set-EvoDrawerTab "causal" })
+$KpiCardReminder.Add_MouseLeftButtonDown({ Open-EvoDrawer "reminder" })
 $KpiCardSchema.Add_MouseLeftButtonDown({ Open-EvoDrawer "schema" })
 $KpiCardCausal.Add_MouseLeftButtonDown({ Open-EvoDrawer "causal" })
 $BtnOpenEvoDrawer.Add_Click({ Open-EvoDrawer $script:evoDrawerTab })
@@ -2227,6 +2414,13 @@ if ($isCapture) {
       Set-EvoDrawerTab "causal"
       $EvoFooterBar.Visibility = "Collapsed"; $EvoDrawer.Visibility = "Visible"
       Save-VisualPng $PanelBorder $CaptureEvoCausal
+    }
+    if ($CaptureEvoReminder -ne "") {
+      $CapsuleBorder.Visibility = "Collapsed"; $PanelBorder.Visibility = "Visible"
+      Set-ActiveMode "evo" $false
+      Set-EvoDrawerTab "reminder"
+      $EvoFooterBar.Visibility = "Collapsed"; $EvoDrawer.Visibility = "Visible"
+      Save-VisualPng $PanelBorder $CaptureEvoReminder
     }
     $win.Close()
   })

@@ -30,18 +30,23 @@
 | 进化角色主卡 | `FsjHud.Evo.Profile.Name` | TextBlock | 角色名（如 `052 慕容风`） |
 | 进化角色主卡 | `FsjHud.Evo.Profile.Role` | TextBlock | 角色定位副标（如 `技术总监`） |
 | 进化角色主卡 | `FsjHud.Evo.Profile.Boundary` | TextBlock | 一句话能力边界（`边界：...`） |
-| 进化顶卡 | `FsjHud.Evo.ScoreVal` | TextBlock | 控熵总分数值（如 `71` / `82`） |
-| 进化顶卡 | `FsjHud.Evo.ScoreBadge` | TextBlock | 等级徽章（`稳态 · 优` / `进化 · 良` / `待收敛`） |
-| 进化顶卡 | `FsjHud.Evo.ScoreSub` | TextBlock | 对账与 Schema 版本（如 `0 差集 · 对齐 · v2.0.0`） |
-| 进化 KPI | `FsjHud.Evo.Kpi.SchemaVal` / `SchemaSub` | TextBlock | Schema 规范度（如 `89%`）与字段明细 |
-| 进化 KPI | `FsjHud.Evo.Kpi.StrategyVal` / `StrategySub` | TextBlock | 搜索策略多样性（如 `1.22 bit`）与分布 |
-| 进化 KPI | `FsjHud.Evo.Kpi.CausalRej` / `CausalTot` / `CausalSub` | TextBlock | 因果链证伪数 / 总数 / 证伪率 |
+| 进化顶卡 | `FsjHud.Evo.ScoreVal` | TextBlock | 真实实战总分数值（0–100；仅按真实提醒有用率与避返工累计，空库=0） |
+| 进化顶卡 | `FsjHud.Evo.ScoreBadge` | TextBlock | 等级徽章（`实效 · 优` ≥80 / `实效 · 良` 50–79 / `起步积累` 1–49 / `待实战验证` 0） |
+| 进化顶卡 | `FsjHud.Evo.ScoreSub` | TextBlock | 对账与 Schema 版本（如 `SQLite · 0 差集对齐 · v2.1.0`） |
+| 进化战绩条 | `FsjHud.Evo.Reminder.Delivered` | TextBlock | 真实提醒次数（仅计非测试真实任务） |
+| 进化战绩条 | `FsjHud.Evo.Reminder.Useful` | TextBlock | 确认有用次数（含避开返工） |
+| 进化战绩条 | `FsjHud.Evo.Reminder.ReworkAvoided` | TextBlock | 帮避开返工次数 |
+| 进化战绩条 | `FsjHud.Evo.Reminder.Sub` | TextBlock | 提醒有用率或待反馈提示 |
+| 进化 KPI | `FsjHud.Evo.Kpi.SchemaVal` / `SchemaSub` | TextBlock | Schema 规范度（只读结构诊断，不计分）与字段明细 |
+| 进化 KPI | `FsjHud.Evo.Kpi.StrategyVal` / `StrategySub` | TextBlock | 搜索策略多样性（只读诊断，不计分）与分布 |
+| 进化 KPI | `FsjHud.Evo.Kpi.CausalRej` / `CausalTot` / `CausalSub` | TextBlock | 因果链证伪数 / 总数 / 证伪率（只读诊断，不计分） |
 | 进化 KPI | `FsjHud.Evo.Kpi.DocsVal` / `DocsSub` | TextBlock | 活档对账数与状态 |
 | 进化层级卡 | `FsjHud.Evo.TierTitle` / `TierRight` | TextBlock | Schema 字段总数与同义映射条数 |
 | 进化底栏 | `FsjHud.Evo.FooterTime` | TextBlock | 最近同步时间（`HH:mm 同步`） |
 | 进化底栏 | `FsjHud.Evo.BtnOpenDrawer` | Button | 展开进化下钻抽屉（支持 UIA `InvokePattern`） |
-| 进化抽屉 | `FsjHud.Evo.Drawer.TabSchema` | Button | 切至「Schema 字段与置信度」页签 |
-| 进化抽屉 | `FsjHud.Evo.Drawer.TabCausal` | Button | 切至「因果链（证伪/验证）」页签 |
+| 进化抽屉 | `FsjHud.Evo.Drawer.TabReminder` | Button | 切至「提醒战绩」页签 |
+| 进化抽屉 | `FsjHud.Evo.Drawer.TabSchema` | Button | 切至「Schema 字段」页签（按表分组全量展示，不截断） |
+| 进化抽屉 | `FsjHud.Evo.Drawer.TabCausal` | Button | 切至「因果链」页签 |
 | 进化抽屉 | `FsjHud.Evo.Drawer.BtnClose` | Button | 收起进化下钻抽屉 |
 
 ## 三、动态渲染控件 `AutomationId` 命名规则
@@ -58,6 +63,7 @@
 | 进化能力标签 | `FsjHud.Evo.Profile.Cap.<1-based-index>` | TextBlock | `FsjHud.Evo.Profile.Cap.1`（角色能力短标签，配置驱动） |
 | Schema 字段名 | `FsjHud.Evo.SchemaField.<table>.<col>` | TextBlock | `FsjHud.Evo.SchemaField.mj_jobs.exp_lighting_mood` |
 | Schema 置信度 | `FsjHud.Evo.SchemaConf.<table>.<col>` | TextBlock | `FsjHud.Evo.SchemaConf.mj_jobs.exp_lighting_mood` |
+| 提醒战绩正文 | `FsjHud.Evo.ReminderText.<1-based-index>` | TextBlock | `FsjHud.Evo.ReminderText.1`（标题与提醒摘要） |
 | 因果链标签 | `FsjHud.Evo.CausalBadge.<1-based-index>` | TextBlock | `FsjHud.Evo.CausalBadge.1`（证伪 / 验证 / 假设） |
 | 因果链正文 | `FsjHud.Evo.CausalText.<1-based-index>` | TextBlock | `FsjHud.Evo.CausalText.1` |
 | 因果链创建时间 | `FsjHud.Evo.CausalTime.<1-based-index>` | TextBlock | `FsjHud.Evo.CausalTime.1`（`创建 12-13 11:26:46`，东八区、跨年带年份；判定时间与创建时间不同时追加 ` · 判定 MM-dd HH:mm:ss`；该条记录没有创建时间则不生成此控件） |
