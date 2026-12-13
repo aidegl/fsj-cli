@@ -6,6 +6,7 @@
   [string]$CaptureCollapsed = "",
   [string]$CaptureExpanded = "",
   [string]$CaptureAlertLog = "",
+  [string]$CaptureServiceLog = "",
   [string]$CaptureEvoMain = "",
   [string]$CaptureEvoSchema = "",
   [string]$CaptureEvoCausal = "",
@@ -152,7 +153,7 @@ public static class FsjSmoothDrag {
 }
 "@ -ErrorAction Stop
 
-$isCapture = ($CaptureCollapsed -ne "" -or $CaptureExpanded -ne "" -or $CaptureAlertLog -ne "" -or $CaptureEvoMain -ne "" -or $CaptureEvoSchema -ne "" -or $CaptureEvoCausal -ne "" -or $CaptureEvoReminder -ne "")
+$isCapture = ($CaptureCollapsed -ne "" -or $CaptureExpanded -ne "" -or $CaptureAlertLog -ne "" -or $CaptureServiceLog -ne "" -or $CaptureEvoMain -ne "" -or $CaptureEvoSchema -ne "" -or $CaptureEvoCausal -ne "" -or $CaptureEvoReminder -ne "")
 $mutex = $null
 if (-not $isCapture) {
   $createdNew = $false
@@ -2008,10 +2009,10 @@ function Refresh-EvoData([bool]$fresh = $false) {
   }
 }
 
-function Set-ColoredLogLines([string[]]$lines) {
+function Set-ColoredLogLines([string[]]$lines, [string]$emptyNote = "（暂无日志内容）") {
   $LogText.Inlines.Clear()
   if (-not $lines -or $lines.Count -eq 0) {
-    $r = New-Object System.Windows.Documents.Run("（暂无日志内容）")
+    $r = New-Object System.Windows.Documents.Run($emptyNote)
     $r.Foreground = Brush $theme.colors.textMuted
     [void]$LogText.Inlines.Add($r)
     $script:rawLogCache = ""
@@ -2034,6 +2035,13 @@ function Set-ColoredLogLines([string[]]$lines) {
     }
     if ($i -lt $lines.Count - 1) { [void]$LogText.Inlines.Add((New-Object System.Windows.Documents.LineBreak)) }
   }
+}
+
+function Get-EmptyLogNote($logRes) {
+  # 连日志文件都没有时说清原因，不让人误以为是显示故障
+  if (-not $logRes -or -not ($logRes.PSObject.Properties.Name -contains 'exists') -or $logRes.exists) { return "（暂无日志内容）" }
+  if (-not $logRes.log_file) { return "（这项服务没有登记日志文件）" }
+  return "（还没有日志文件：这项服务没被守护亲手拉起过，或它自己还没写日志）"
 }
 
 function Open-LogDrawer($svc) {
@@ -2059,7 +2067,7 @@ function Open-LogDrawer($svc) {
     param($logRes, $reqId)
     if ($script:openLogId -ne $reqId) { return }
     $lines = if ($logRes -and $logRes.lines) { @($logRes.lines) } else { @() }
-    Set-ColoredLogLines $lines
+    Set-ColoredLogLines $lines (Get-EmptyLogNote $logRes)
   } $id
 }
 
@@ -2394,6 +2402,22 @@ if ($isCapture) {
       Set-ActiveMode "guard" $false
       $LogDrawer.Visibility = "Collapsed"; $FooterBar.Visibility = "Visible"
       Save-VisualPng $PanelBorder $CaptureExpanded
+    }
+    if ($CaptureServiceLog -ne "") {
+      # 写法「服务id=输出png」：离屏打开某项服务的日志抽屉并截图
+      $svcId, $outPath = $CaptureServiceLog -split '=', 2
+      $svc = @($script:lastData.services | Where-Object { $_.id -eq $svcId }) | Select-Object -First 1
+      if ($svc -and $outPath) {
+        $CapsuleBorder.Visibility = "Collapsed"; $PanelBorder.Visibility = "Visible"
+        Set-ActiveMode "guard" $false
+        $portTag = if ($svc.port) { " :$($svc.port)" } else { "" }
+        $LogTitle.Text = "▾ $(ShortDisplayName $svc)$portTag · 最近 20 行日志"
+        $logRes = Invoke-ApiJsonSync "GET" "/api/logs?name=$svcId&lines=20"
+        $lines = if ($logRes -and $logRes.lines) { @($logRes.lines) } else { @() }
+        Set-ColoredLogLines $lines (Get-EmptyLogNote $logRes)
+        $FooterBar.Visibility = "Collapsed"; $LogDrawer.Visibility = "Visible"
+        Save-VisualPng $PanelBorder $outPath
+      }
     }
     if ($CaptureEvoMain -ne "") {
       $CapsuleBorder.Visibility = "Collapsed"; $PanelBorder.Visibility = "Visible"

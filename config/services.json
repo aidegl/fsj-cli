@@ -115,13 +115,15 @@
       "port": 11434,
       "httpCheckPath": "/api/version",
       "logFile": "C:/temp/fsj-logs/svc/ollama.log",
+      "fallbackLogFiles": ["C:/Users/99739/AppData/Local/Ollama/server.log"],
       "redirectLog": true,
       "startCmd": "C:/Users/99739/AppData/Local/Programs/Ollama/ollama.exe",
       "startArgs": ["serve"],
       "cwd": "C:/Users/99739/AppData/Local/Programs/Ollama",
       "autoRestart": false,
       "optional": true,
-      "description": "本机 Ollama（qwen3:14b 后台整理用；按需启停，没开亮灰灯不报红；潜意识后台要用而它没开时，经本台账拉起）"
+      "respawnWatchMs": 3000,
+      "description": "本机 Ollama（qwen3:14b 后台整理用；按需启停，没开亮灰灯不报红。Ollama 自带托盘程序开着时由它拉起并看护——进程被停约 1 秒就自己重开，守护停不掉也接管不了，只盯端口、日志读托盘写的 server.log；托盘没开而潜意识后台要用时，经本台账拉起）"
     },
     {
       "id": "subconscious-052",

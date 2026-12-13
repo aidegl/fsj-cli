@@ -108,7 +108,7 @@ export async function run(rawArgs, { json = false } = {}) {
   if (sub === 'stop') {
     if (!target) throw new Error('用法：fsj svc stop <service_id>');
     const res = await stopService(target, { configPath, manual: true });
-    emit(res, (r) => `【fsj svc stop】✓ ${r.id} 已停止（已标手动停止，守护不强拉）`);
+    emit(res, (r) => `【fsj svc stop】${r.ok ? '✓' : '✘'} ${r.id}${r.respawned ? ' 停不掉' : ' 已停止（已标手动停止，守护不强拉）'}${r.note ? ' · ' + r.note : ''}`);
     return;
   }
 

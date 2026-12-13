@@ -6,6 +6,7 @@ import {
   writeFileSync,
   unlinkSync,
   openSync,
+  readSync,
   closeSync,
   statSync,
   appendFileSync,
@@ -353,6 +354,7 @@ export async function startService(svcId, { configPath = null, waitMs = 6000 } =
     return { ok: false, id: s.id, action: 'start', note: '已有并发启动锁持有中，跳过重复拉起' };
   }
 
+  let guardChild = null;
   try {
     if (s.kind === 'a2a_bridge') {
       const fsjEntry = resolve(FSJ_CLI_ROOT, 'bin/fsj.mjs');
@@ -395,6 +397,7 @@ export async function startService(svcId, { configPath = null, waitMs = 6000 } =
       });
       child.unref();
       if (fd !== null) closeSync(fd);
+      guardChild = child;
     }
 
     // 等待探活确认就绪
@@ -403,7 +406,10 @@ export async function startService(svcId, { configPath = null, waitMs = 6000 } =
       await new Promise((r) => setTimeout(r, 400));
       const now = (await getAllStatus({ configPath })).services.find((x) => x.id === s.id);
       if (now?.running) {
-        return { ok: true, id: s.id, action: 'start', started: true, pid: now.pid };
+        return {
+          ok: true, id: s.id, action: 'start', started: true, pid: now.pid,
+          ...(guardChild ? describeStartOwnership({ childPid: guardChild.pid, childGone: guardChild.exitCode !== null || guardChild.signalCode !== null, portPid: now.pid }) : {}),
+        };
       }
     }
     return { ok: false, id: s.id, action: 'start', started: false, note: `已拉起但 ${waitMs}ms 内未检测到就绪，请查日志` };
@@ -412,7 +418,24 @@ export async function startService(svcId, { configPath = null, waitMs = 6000 } =
   }
 }
 
-export async function stopService(svcId, { configPath = null, manual = true } = {}) {
+// 端口通了不等于守护亲管：自己拉的那个已经退出、或占着端口的不是它，就是别的程序抢了先（如 Ollama 托盘一发现服务没了就自己重开）
+export function describeStartOwnership({ childPid, childGone, portPid }) {
+  if (!childGone && portPid === childPid) return { owned_by_guard: true };
+  return { owned_by_guard: false, note: `端口被别的程序抢先拉起（PID ${portPid ?? '-'}），守护这次没接管，只盯端口并读它自己写的日志` };
+}
+
+function taskkillTree(pid) {
+  try { execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { timeout: 8000, windowsHide: true }); } catch {}
+}
+
+export async function stopService(svcId, {
+  configPath = null,
+  manual = true,
+  inspectPidsFn = batchInspectWindowsPids,
+  killFn = taskkillTree,
+  probeFn = tcpProbe,
+  waitFn = (ms) => new Promise((r) => setTimeout(r, ms)),
+} = {}) {
   const cfg = loadServicesConfig(configPath);
   const s = findService(cfg, svcId);
   if (manual) markManualStop(cfg.runtimeDir, s.id);
@@ -440,13 +463,11 @@ export async function stopService(svcId, { configPath = null, manual = true } = 
   }
 
   if (s.kind === 'process_service') {
-    const meta = await batchInspectWindowsPids({
+    const meta = await inspectPidsFn({
       processProbes: [{ id: s.id, processName: s.processName, cmdMatch: s.cmdMatch || '' }],
     });
     const pid = meta.byProcess?.[s.id];
-    if (pid && process.platform === 'win32') {
-      try { execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { timeout: 8000, windowsHide: true }); } catch {}
-    }
+    if (pid && process.platform === 'win32') killFn(pid);
     if (s.logFile) {
       mkdirSync(dirname(s.logFile), { recursive: true });
       appendFileSync(s.logFile, `[${nowIso8()}] fsj svc stop ${s.id} pid=${pid || '-'}\n`, 'utf8');
@@ -454,38 +475,71 @@ export async function stopService(svcId, { configPath = null, manual = true } = 
     return { ok: true, id: s.id, action: 'stop', stopped_pid: pid || null, manual_stopped: manual };
   }
 
-  // tcp_service (dac-web / dac-api / world-tree-editor): 查监听端口 PID 并连同进程树一起停掉
-  const meta = await batchInspectWindowsPids({ ports: [s.port] });
+  // tcp_service (dac-web / dac-api / ollama / world-tree-editor): 查监听端口 PID 并连同进程树一起停掉
+  const meta = await inspectPidsFn({ ports: [s.port] });
   const pid = meta.byPort?.[String(s.port)];
-  if (pid && process.platform === 'win32') {
-    try { execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { timeout: 8000, windowsHide: true }); } catch {}
+  if (pid && process.platform === 'win32') killFn(pid);
+  const res = { ok: true, id: s.id, action: 'stop', stopped_pid: pid || null, manual_stopped: manual };
+  // 另有程序看着的服务：停完按登记的时长等一等再探，停不掉就如实说，不报假成功
+  const watchMs = Number(s.respawnWatchMs || 0);
+  if (pid && watchMs > 0) {
+    await waitFn(watchMs);
+    if (await probeFn(s.port)) {
+      return { ...res, ok: false, respawned: true, note: `停了又起来：被别的程序重新拉起（多半是它自带的托盘或看护程序），守护停不掉它` };
+    }
   }
-  return { ok: true, id: s.id, action: 'stop', stopped_pid: pid || null, manual_stopped: manual };
+  return res;
 }
 
 export async function restartService(svcId, { configPath = null } = {}) {
-  await stopService(svcId, { configPath, manual: false });
+  const stopped = await stopService(svcId, { configPath, manual: false });
   await new Promise((r) => setTimeout(r, 600));
   const res = await startService(svcId, { configPath });
-  return { ...res, action: 'restart' };
+  const note = res.note || (stopped.respawned ? '旧进程一停就被别的程序重新拉起（多半是它自带的托盘或看护程序），守护没接管' : '');
+  return { ...res, action: 'restart', ...(note ? { note } : {}) };
+}
+
+// 只读文件末尾 maxBytes；开头落在半行或半个字符上时丢掉那一截（整段只有这一行时留下，去头去尾等于什么都不显示）
+function readTail(file, maxBytes = 65536) {
+  const st = statSync(file);
+  if (st.size <= maxBytes) return readFileSync(file, 'utf8');
+  const fd = openSync(file, 'r');
+  try {
+    const buf = Buffer.alloc(maxBytes + 1);
+    const n = readSync(fd, buf, 0, maxBytes + 1, st.size - maxBytes - 1);
+    const text = buf.subarray(0, n).toString('utf8');
+    if (buf[0] === 0x0a) return text.slice(1);
+    const nl = text.indexOf('\n', 1);
+    if (nl >= 0 && nl < text.length - 1) return text.slice(nl + 1);
+    return text.slice(1).replace(/^\uFFFD+/, '');
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export function readServiceLogs(svcId, { configPath = null, lines = 20 } = {}) {
   const cfg = loadServicesConfig(configPath);
   const s = findService(cfg, svcId);
-  if (!s.logFile || !existsSync(s.logFile)) {
+  // 主日志要守护亲手拉起进程才有；进程被别的程序先开了（如 Ollama 托盘开机自启）时退到登记的备用日志。都存在读最新那份，防把旧日志当现状
+  const found = [s.logFile, ...(Array.isArray(s.fallbackLogFiles) ? s.fallbackLogFiles : [])]
+    .filter(Boolean)
+    .filter((file) => existsSync(file))
+    .map((file) => ({ file, mtimeMs: statSync(file).mtimeMs, size: statSync(file).size }))
+    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+  if (!found.length) {
     return { id: s.id, log_file: s.logFile || null, exists: false, lines: [] };
   }
-  const st = statSync(s.logFile);
+  const picked = found[0];
   // 大日志只读尾部最多 64KB，防撑爆内存
-  const raw = readFileSync(s.logFile, 'utf8');
-  const tail = raw.length > 65536 ? raw.slice(-65536) : raw;
-  const arr = tail.split(/\r?\n/).filter((l, idx, a) => !(idx === a.length - 1 && l === ''));
+  const raw = readTail(picked.file);
+  const arr = raw.split(/\r?\n/).filter((l, idx, a) => !(idx === a.length - 1 && l === ''));
   return {
     id: s.id,
-    log_file: s.logFile,
+    log_file: picked.file,
+    primary_log_file: s.logFile || null,
+    log_source: picked.file === s.logFile ? 'primary' : 'fallback',
     exists: true,
-    size_bytes: st.size,
+    size_bytes: picked.size,
     lines: arr.slice(-Math.max(1, Math.min(200, Number(lines) || 20))),
   };
 }

@@ -1,7 +1,7 @@
 // tests/svc.test.mjs — fsj svc 统一服务台账、自愈守护、锁防双开与本机状态 API 自动化测试
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -9,10 +9,12 @@ import { execFileSync } from 'node:child_process';
 import {
   acquireLock,
   clearManualStop,
+  describeStartOwnership,
   getAllStatus,
   markManualStop,
   readServiceLogs,
   runWatchdog,
+  stopService,
 } from '../src/svc/manager.mjs';
 import { startSvcApiServer } from '../src/svc/api-server.mjs';
 import { BridgeStore } from '../src/a2a/bridge-store.mjs';
@@ -278,6 +280,133 @@ test('SVC-7: /api/mem/agents & /api/mem/overview expose config-driven capabiliti
     assert.equal(rOv.boundary, '主理技术与守护基建，不越界定案');
   } finally {
     await new Promise((ok) => server.close(ok));
+    cleanupDir(dir);
+  }
+});
+
+test('SVC-8: 日志兜底——守护没亲手拉起进程时读登记的备用日志，两份都在读最新的，大日志只读尾部', () => {
+  const { dir, runtimeDir, cfgPath } = makeSvcFixture();
+  const at = (file, iso) => utimesSync(file, new Date(iso), new Date(iso));
+  try {
+    const rawCfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+    const guardLog = join(runtimeDir, 'ollama.guard.log');
+    const appLog = join(runtimeDir, 'ollama.app.log');
+    rawCfg.services.push({ id: 'ollama', label: '本机模型', shortLabel: 'LLM', kind: 'tcp_service', port: 11434, logFile: guardLog, fallbackLogFiles: [appLog], redirectLog: true, autoRestart: false, optional: true });
+    writeFileSync(cfgPath, JSON.stringify(rawCfg, null, 2), 'utf8');
+
+    // 1) Ollama 托盘开机自启抢先开了服务：守护的主日志不存在，只有托盘自己写的那份
+    writeFileSync(appLog, 'app-1\napp-2\n', 'utf8');
+    let r = readServiceLogs('ollama', { configPath: cfgPath, lines: 20 });
+    assert.equal(r.exists, true);
+    assert.equal(r.log_source, 'fallback');
+    assert.equal(r.log_file, appLog);
+    assert.equal(r.primary_log_file, guardLog);
+    assert.deepEqual(r.lines, ['app-1', 'app-2']);
+
+    // 2) 两份都在：上次守护留下的旧主日志不能盖过正在写的备用日志
+    writeFileSync(guardLog, 'guard-old\n', 'utf8');
+    at(guardLog, '2026-12-01T08:00:00Z');
+    at(appLog, '2026-12-14T08:00:00Z');
+    r = readServiceLogs('ollama', { configPath: cfgPath });
+    assert.equal(r.log_source, 'fallback', '主日志是旧的，应读最新那份');
+    assert.deepEqual(r.lines, ['app-1', 'app-2']);
+
+    // 3) 守护亲手重启后主日志在更新：读主日志
+    at(guardLog, '2026-12-14T09:00:00Z');
+    r = readServiceLogs('ollama', { configPath: cfgPath });
+    assert.equal(r.log_source, 'primary');
+    assert.deepEqual(r.lines, ['guard-old']);
+
+    // 4) 大日志只读末尾 64KB：行是完整的、末行在、字节数按整份文件报
+    const big = `${Array.from({ length: 6000 }, (_, i) => `line-${String(i).padStart(5, '0')} 中文填充`).join('\n')}\nlast-line\n`;
+    writeFileSync(appLog, big, 'utf8');
+    at(appLog, '2026-12-14T10:00:00Z');
+    r = readServiceLogs('ollama', { configPath: cfgPath, lines: 200 });
+    assert.equal(r.log_source, 'fallback');
+    assert.equal(r.size_bytes, Buffer.byteLength(big, 'utf8'));
+    assert.equal(r.lines.length, 200);
+    assert.equal(r.lines.at(-1), 'last-line');
+    assert.ok(r.lines.every((l) => /^(line-\d{5} 中文填充|last-line)$/.test(l)), `出现了半行：${r.lines[0]}`);
+
+    // 5) 整份文件只有一行超长日志：也不能什么都不显示
+    writeFileSync(appLog, `x${'中'.repeat(30000)}END\n`, 'utf8');
+    at(appLog, '2026-12-14T11:00:00Z');
+    r = readServiceLogs('ollama', { configPath: cfgPath });
+    assert.equal(r.lines.length, 1);
+    assert.ok(r.lines[0].endsWith('END'));
+    assert.ok(!r.lines[0].includes('�'), '开头不该留半个字符');
+
+    // 6) 哪份都没有：如实报没有
+    rmSync(guardLog);
+    rmSync(appLog);
+    r = readServiceLogs('ollama', { configPath: cfgPath });
+    assert.equal(r.exists, false);
+    assert.equal(r.log_file, guardLog);
+    assert.deepEqual(r.lines, []);
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test('SVC-9: 不报假成功——被别的程序重新拉起的服务报「停不掉」，启动时端口被抢先也标明不是守护亲管', async () => {
+  const { dir, runtimeDir, cfgPath } = makeSvcFixture();
+  try {
+    assert.deepEqual(describeStartOwnership({ childPid: 111, childGone: false, portPid: 111 }), { owned_by_guard: true });
+    const lost = describeStartOwnership({ childPid: 111, childGone: true, portPid: 222 });
+    assert.equal(lost.owned_by_guard, false);
+    assert.match(lost.note, /222/);
+    assert.equal(describeStartOwnership({ childPid: 111, childGone: false, portPid: 222 }).owned_by_guard, false);
+
+    const rawCfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+    rawCfg.services.find((x) => x.id === 'dac-web').respawnWatchMs = 50;
+    writeFileSync(cfgPath, JSON.stringify(rawCfg, null, 2), 'utf8');
+
+    const run = async (id, byPort, probeResults) => {
+      const killed = [];
+      const waits = [];
+      let probes = 0;
+      const res = await stopService(id, {
+        configPath: cfgPath,
+        inspectPidsFn: async () => ({ byPort }),
+        killFn: (pid) => killed.push(pid),
+        probeFn: async () => { probes += 1; return probeResults.shift(); },
+        waitFn: async (ms) => waits.push(ms),
+      });
+      return { res, killed, waits, probes };
+    };
+
+    // 停完等了登记的时长再探：端口又通了 = 被别的程序重新拉起，不能报「已停止」
+    const again = await run('dac-web', { 3000: 4242 }, [true]);
+    assert.equal(again.res.ok, false);
+    assert.equal(again.res.respawned, true);
+    assert.equal(again.res.stopped_pid, 4242);
+    assert.equal(again.res.manual_stopped, true);
+    assert.match(again.res.note, /重新拉起/);
+    assert.deepEqual(again.waits, [50]);
+    if (process.platform === 'win32') assert.deepEqual(again.killed, [4242]);
+
+    // 等完端口确实没再起来才算停掉
+    const gone = await run('dac-web', { 3000: 4242 }, [false]);
+    assert.equal(gone.res.ok, true);
+    assert.equal(gone.res.respawned, undefined);
+    assert.equal(gone.res.note, undefined);
+
+    // 本来就没在跑：不杀、不等、不探
+    const idle = await run('dac-web', {}, [true]);
+    assert.equal(idle.res.ok, true);
+    assert.equal(idle.res.stopped_pid, null);
+    assert.deepEqual(idle.killed, []);
+    assert.deepEqual(idle.waits, []);
+    assert.equal(idle.probes, 0);
+
+    // 没登记「另有程序看护」的服务照旧停完即回
+    const plain = await run('dac-api', { 8790: 4343 }, [true]);
+    assert.equal(plain.res.ok, true);
+    assert.deepEqual(plain.waits, []);
+    assert.equal(plain.probes, 0);
+
+    clearManualStop(runtimeDir, 'dac-web');
+  } finally {
     cleanupDir(dir);
   }
 });

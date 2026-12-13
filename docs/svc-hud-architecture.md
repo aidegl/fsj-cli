@@ -1,7 +1,7 @@
 ---
 user_rowid: a8515e76-7b02-4baf-bedd-3ff011b1a9e5
 ctime: 2026-12-13 22:45
-utime: 2026-12-13 22:45
+utime: 2026-12-14 00:34
 aliases:
   - FSJ 守护悬浮窗与本机潜意识闭环技术架构文档
   - 守护悬浮窗技术架构文档
@@ -295,7 +295,7 @@ aliases:
 | `GET /api/health` | 守护 API 存活检查 |
 | `GET /api/theme` | 返回 `config/svc-ui-theme.json` 主题与字号表 |
 | `GET /api/status` | 返回全部 8 项服务的探活结果、灯色、PID、运行时长、总览计数 |
-| `GET /api/logs?id=<svc>&lines=20` | 返回指定服务的最近 N 行日志 |
+| `GET /api/logs?name=<svc>&lines=20` | 返回指定服务的最近 N 行日志；`log_source` 标明读的是守护主日志（`primary`）还是备用日志（`fallback`） |
 | `POST /api/action` | 执行 `start / stop / restart / circuit-reset`（JSON body） |
 | `GET /api/mem/agents` | 返回 `memAgents` 名单、数据库存在状态、头像与岗位职责 |
 | `GET /api/mem/overview?agent=<id>[&fresh=1]` | 只读聚合实战总分、提醒战绩与明细、Schema/搜索/因果诊断（默认 5 秒缓存） |
@@ -304,14 +304,26 @@ aliases:
 
 ### 8.2 本次新增的 `services.json` 登记项
 
-- `ollama`：`tcp_service`，端口 `11434`，探活 `/api/version`，`optional: true`，`autoRestart: false`，日志 `C:\temp\fsj-logs\svc\ollama.log`。
+- `ollama`：`tcp_service`，端口 `11434`，探活 `/api/version`，`optional: true`，`autoRestart: false`，日志 `C:\temp\fsj-logs\svc\ollama.log`，备用日志 `C:\Users\99739\AppData\Local\Ollama\server.log`，`respawnWatchMs: 3000`。
+
+### 8.3 日志兜底与「停不掉」的如实汇报（2026-12-14 补）
+
+- **背景（实机踩到）**：Ollama 自带托盘程序 `ollama app.exe` 开机自启，会先一步拉起 `ollama serve`。守护只看见端口通就亮绿灯，并没亲手拉起它，所以守护自己的日志文件不存在，悬浮窗点「日志」显示「暂无日志内容」。
+- **重启一次收归托管这条路走不通（实测）**：守护把服务进程停掉后，托盘程序约 1.2 秒就自己把它重新拉起（父进程仍是托盘）；守护再拉的那个因端口已被占而退出。修复前这种情况下 `fsj svc restart` 仍报「✓」，是假成功。
+- **日志兜底**：服务条目可登记 `fallbackLogFiles`（备用日志路径数组）。守护主日志不存在时读备用日志；两份都在时读最新修改的那份，防把上次留下的旧日志当现状。日志只读文件末尾 64KB，开头被截断的半行丢掉。
+- **如实汇报**：
+  - `stop`：登记了 `respawnWatchMs` 的服务，停完等这么久再探一次端口，又通了就回 `ok: false, respawned: true` 并说明是被别的程序重新拉起，不报「已停止」。
+  - `start / restart`：端口是通的但占着端口的不是守护刚拉的那个进程时，回 `owned_by_guard: false` 并写明「守护这次没接管」。
+- **现在的分工**：托盘程序开着时，ollama 由它拉起和看护，守护只盯端口、读托盘写的日志；托盘程序没开而潜意识后台要用时，守护经台账拉起并记自己的日志。
+- **悬浮窗离屏截图**：`fsj-svc-tray.ps1 -CaptureServiceLog "<服务id>=<输出png>"` 可离屏打开某项服务的日志抽屉并截图，不用点活窗。
+- **自动化测试**：`tests/svc.test.mjs` 的 `SVC-8`（日志兜底与尾部读取）、`SVC-9`（不报假成功）。
 - `subconscious-052`：`process_service`，匹配 `node.exe` 命令行含 `sub run --svc subconscious-052`，`optional: true`，`autoRestart: true`，日志 `C:\temp\fsj-logs\svc\subconscious-052.log`，心跳 `C:\temp\fsj-logs\svc\subconscious-052-heartbeat.json`，草稿目录 `C:\temp\fsj-logs\svc\subconscious-drafts\052\`。
 
 ---
 
 ## 9. 自动化测试与实机实测记录
 
-### 9.1 自动化测试套件（62 / 62 全过）
+### 9.1 自动化测试套件（67 / 67 全过，2026-12-14 实跑）
 
 运行命令：
 
