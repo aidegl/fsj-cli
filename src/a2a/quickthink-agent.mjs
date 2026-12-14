@@ -3,12 +3,15 @@
 // 用法：A2A_SERVER=http://localhost:8787 node src/a2a/quickthink-agent.mjs
 // 消息约定：payload = { type: 'quickthink', prompt: '...', system?: '...' } → 回 { result: '模型输出' }
 import { AgentClient } from './client.mjs';
-import { readFileSync } from 'node:fs';
+import { readFileSync, appendFileSync } from 'node:fs';
 
 const cfg = JSON.parse(readFileSync(process.env.A2A_CONFIG || 'config/a2a.local.json', 'utf8'));
 const SERVER = process.env.A2A_SERVER || `http://localhost:${cfg.port || 8787}`;
 const MODEL = process.env.A2A_QWEN_MODEL || 'qwen3:14b';
 const OLLAMA = process.env.A2A_OLLAMA || 'http://localhost:11434';
+// 收件通知（东城 11-26 令：win 收到消息先知会小风会话，再由其转发 01）——每收一条追加一行，定时任务读尾转发
+const NOTIFY = process.env.A2A_NOTIFY || 'C:/temp/fsj-logs/a2a-inbox-notify.jsonl';
+const notify = (obj) => { try { appendFileSync(NOTIFY, JSON.stringify({ at: new Date().toISOString(), ...obj }) + '\n'); } catch {} };
 
 async function quickthink(payload) {
   const messages = [];
@@ -31,6 +34,7 @@ const client = new AgentClient({
   leaseSeconds: Math.max(5, Math.floor((cfg.leaseSeconds || 300) / 3)),
   handler: async (m) => {
     const p = typeof m.payload === 'string' ? (() => { try { return JSON.parse(m.payload); } catch { return { raw: m.payload }; } })() : (m.payload || {});
+    notify({ kind: 'received', task_id: m.task_id, from: m.from, type: p.type || '-', summary: JSON.stringify(p).slice(0, 160) });   // 先知会（崩溃也不丢通知）
     if (p.type === 'quickthink') return quickthink(p);
     return { result: `echo:${JSON.stringify(p).slice(0, 200)}` };   // 非 quickthink 回显（联调用）
   },

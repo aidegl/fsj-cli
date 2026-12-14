@@ -55,4 +55,4 @@ setInterval(() => {
   for (const [ws] of clients) { if (ws.readyState === 1) { ws.ping(); } }
 }, 30000);
 
-server.listen(PORT, '127.0.0.1', () => console.log(`[ws-server v2] 127.0.0.1:${PORT} 起来（token:${WS_TOKEN ? '开' : '关'}）`));
+server.listen(PORT, () => console.log(`[ws-server v2] 0.0.0.0:${PORT} 起来（token:${WS_TOKEN ? '开' : '关'}）`));

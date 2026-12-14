@@ -10,7 +10,10 @@ node_modules/
 tests/fixtures/world_tree.json
 workspace/chat-sessions.json
 workspace/contacts.json
+workspace/chat-group-members.json
+workspace/registry.json
 world-editor.html
+qivi-dock.iife.js
 ws.json
 config/a2a.local.json
 # 本机潜意识后台用的本地私密词表（隐私口令、内部密语），只在本机，永不进仓
