@@ -189,6 +189,25 @@
         "debounceMs": 45000
       },
       "description": "061 正式试点的本机潜意识后台：只读工作区文档提炼经验，开新活时递 ≤3 条提醒；本机模型用完即卸显存；按需启停，未启亮灰灯不报红"
+    },
+    {
+      "id": "assets-server",
+      "label": "公开图床文件服务",
+      "shortLabel": "IMG",
+      "kind": "tcp_service",
+      "port": 8791,
+      "httpCheckPath": "/",
+      "logFile": "C:/temp/fsj-logs/svc/assets-server.log",
+      "redirectLog": true,
+      "startCmd": "node",
+      "startArgs": [
+        "D:/Item/fsj-cli/assets-server.mjs",
+        "8791",
+        "D:/Item/assets"
+      ],
+      "cwd": "D:/Item/fsj-cli",
+      "autoRestart": true,
+      "description": "公开图床只读文件服务（东城 12-14 亲批对外）：D:/Item/assets 仓库经 :8791 对外，Mac 隧道门牌 img.100000whys.cn 转发至此；机密文件勿入仓"
     }
   ],
   "memAgents": [
