@@ -3,7 +3,8 @@
 // 职责: 把 D:/Item/assets 里的文件以只读方式对外提供；目录给一个简洁的列表页。
 // 安全: 只读、防路径逃逸、隐藏文件不列不出；本目录即公开仓库——机密文件勿放。
 import { createServer } from 'node:http';
-import { promises as fs } from 'node:fs';
+import { promises as fs, createReadStream } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 
 const PORT = Number(process.argv[2] || 8791);
@@ -55,12 +56,52 @@ function notFound(res, urlPath) {
   res.end(`<!doctype html><meta charset="utf-8"><title>404</title><body style="font-family:system-ui;max-width:600px;margin:80px auto"><h1>404 · 没有这个文件</h1><p>${esc(urlPath)}</p><p><a href="/">返回列表</a></p></body>`);
 }
 
+// ===== 社区附件库公开端点（052 12-18）：GET /f/{rowid} =====
+// 查社区库 attachments 表（只读连），visibility=public 的件才回文件流；team 或不存在一律 404 不区分（防探测）。
+// 库只读用 readOnly 不用 immutable：正式库带 WAL，immutable 会漏读未 checkpoint 的新行。
+// 库路径 DAC_DB_PATH、对象目录 DAC_ASSETS_OBJECTS_DIR（与 8790 侧同名变量，默认 D:/Item/assets/objects），都可环境变量覆盖。
+// rowid 先过 UUID 正则再拼路径，防路径逃逸；公开件 rowid 寻址内容不可变，缓存头可长。
+const DAC_DB_PATH = process.env.DAC_DB_PATH || 'D:/Item/dongcheng-ai-community/data/dac.db';
+const DAC_OBJECTS_DIR = path.resolve(process.env.DAC_ASSETS_OBJECTS_DIR || 'D:/Item/assets/objects');
+const ATTACH_ROWID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+let dacDb = null; // 惰性只读连：纯静态用法不碰库；打开失败下次请求重试
+
+async function servePublicAttachment(rowid, req, res) {
+  const miss = () => notFound(res, `/f/${rowid}`);
+  try {
+    if (!ATTACH_ROWID_RE.test(rowid)) return miss();
+    if (!dacDb) dacDb = new DatabaseSync(DAC_DB_PATH, { readOnly: true });
+    const row = dacDb.prepare("SELECT rowid, mime, size_bytes FROM attachments WHERE rowid = ? AND status = 'active' AND visibility = 'public'").get(rowid);
+    if (!row) return miss();
+    const objPath = path.join(DAC_OBJECTS_DIR, rowid.slice(0, 2), rowid);
+    let stat;
+    try { stat = await fs.stat(objPath); } catch { return miss(); }
+    res.writeHead(200, {
+      'content-type': row.mime || 'application/octet-stream',
+      'content-length': stat.size,
+      'cache-control': 'public, max-age=31536000, immutable',
+      'access-control-allow-origin': '*',
+    });
+    if (req.method === 'HEAD') { res.end(); return; }
+    const stream = createReadStream(objPath);
+    stream.pipe(res);
+    stream.on('error', () => res.destroy());
+  } catch (e) {
+    try { res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' }); res.end('500 ' + e.message); } catch {}
+  }
+}
+
 const server = createServer(async (req, res) => {
   try {
     const urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
     const rel = path.normalize(urlPath).replace(/^([/\\])+/, '');
+    // 社区附件公开端点先于静态逻辑（/f/ 不在静态根里，走库判可见性这道门）
+    const fMatch = urlPath.match(/^\/f\/([^/]+)$/i);
+    if (fMatch) { await servePublicAttachment(fMatch[1], req, res); return; }
     const abs = path.resolve(ROOT, rel);
     if (abs !== ROOT && !abs.startsWith(ROOT + path.sep)) { notFound(res, urlPath); return; }
+    // 附件 objects 目录不进静态服务：可见性只认 /f/ 这道门，防 team 件被目录直出或列目录枚举
+    if (abs === DAC_OBJECTS_DIR || abs.startsWith(DAC_OBJECTS_DIR + path.sep)) { notFound(res, urlPath); return; }
     let stat;
     try { stat = await fs.stat(abs); } catch { notFound(res, urlPath); return; }
     if (stat.isDirectory()) {
