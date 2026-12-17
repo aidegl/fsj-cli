@@ -179,7 +179,10 @@
         "exclude": ["portraits", ".state"],
         "debounceMs": 45000
       },
-      "description": "061 正式试点的本机潜意识后台：只读工作区文档提炼经验，开新活时递 ≤3 条提醒；本机模型用完即卸显存；按需启停，未启亮灰灯不报红。exclude 12-15 更新：061 据点已瘦身归档（mj-characters/xiuxian-shouhuling/hud-v3-avatars 等全入 workspace/archive，由 DEFAULT_SUB_EXCLUDES 的 archive 整体排除），新活档 xianxia-cast 为 md 活档不排除；portraits（一级图片目录）与 tools/web-midjourney/.state 保留"
+      "env": {
+        "FSJ_REMINDER_THRESHOLD": "0"
+      },
+      "description": "061 正式试点的本机潜意识后台：只读工作区文档提炼经验，开新活时递 ≤3 条提醒；本机模型用完即卸显存；按需启停，未启亮灰灯不报红。exclude 12-15 更新：061 据点已瘦身归档（mj-characters/xiuxian-shouhuling/hud-v3-avatars 等全入 workspace/archive，由 DEFAULT_SUB_EXCLUDES 的 archive 整体排除），新活档 xianxia-cast 为 md 活档不排除；portraits（一级图片目录）与 tools/web-midjourney/.state 保留。env 12-18 加：FSJ_REMINDER_THRESHOLD=0（01 定她先不按分数挡，8885269 起 026 口径）"
     },
     {
       "id": "assets-server",
