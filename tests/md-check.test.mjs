@@ -1,12 +1,12 @@
 // md-check 文档头安检门测试：规则、豁免、暂存检查、一键修复与撤销、提交前钩子实跑
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { checkText, checkAll, fixAll, planFix, parseFrontmatter, installHook } from '../src/doc/md-check.mjs';
+import { checkText, checkAll, fixAll, planFix, parseFrontmatter, installHook, LATE_CTIME_BLOCK_FROM } from '../src/doc/md-check.mjs';
 
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
@@ -419,5 +419,131 @@ test('提交前钩子实跑：时间写到未来的提交被拦；一键修把�
   assert.equal(r.failed, 0, JSON.stringify(r.files.filter(f => !f.ok)));
   commit('未来时间修好后提交');
   assert.equal(git(['log', '-1', '--format=%s']).trim(), '未来时间修好后提交');
+  assert.equal(installHook(repo, { uninstall: true }).removed, true);
+});
+
+const BJ = (ms) => new Date(ms + 8 * 3600e3).toISOString().slice(0, 16).replace('T', ' ');
+const HEAD = (c, u) => `---\nuser_rowid: ${A}\nctime: ${c}\nutime: ${u}\naliases: [甲]\n---\n正文\n`;
+// 12-21 起 Windows 上「创建时间晚于首次进 git」从提示改成拦；测试按真实开关取期望，过了这天也不用改
+const LATE_BLOCKS = process.platform === 'win32' && BJ(Date.now()) >= LATE_CTIME_BLOCK_FROM;
+
+test('创建时间不晚于首次进 git：12-21 前只提示、12-21 起 Windows 拦、别的系统仍提示；不晚的零提示', () => {
+  const ctx = { rel: 'a.md', home: null, roster, nowText: '2026-12-17 11:00', firstCommit: '2026-11-09 17:18' };
+  const text = HEAD('2026-12-13 19:29', '2026-12-14 08:00');
+  const before = checkText(text, ctx);
+  const ON = '2026-12-17 11:00' >= LATE_CTIME_BLOCK_FROM; // 这天在不在拦截期，按真实开关算
+  assert.deepEqual(codes(before), ON ? ['late_ctime'] : []);
+  if (!ON) assert.equal(before.hints[0].code, 'late_ctime');
+  const shown = ON ? before.violations[0].message : before.hints[0].message;
+  assert.ok(shown.includes('2026-11-09 17:18'), shown);
+  const after = checkText(text, { ...ctx, nowText: '2026-12-21 00:00' });
+  assert.deepEqual(codes(after), ['late_ctime']);
+  const mac = checkText(text, { ...ctx, nowText: '2026-12-25 09:00', platform: 'darwin' });
+  assert.deepEqual(codes(mac), []); assert.equal(mac.hints[0].code, 'late_ctime');
+  for (const c of ['2026-11-09 17:18', '2026-11-02 00:00']) assert.equal(checkText(HEAD(c, '2026-12-14 08:00'), ctx).hints.filter(h => h.code === 'late_ctime').length, 0, c);
+  assert.equal(checkText(text, { ...ctx, firstCommit: null }).hints.filter(h => h.code === 'late_ctime').length, 0, '查不到提交史就不比');
+});
+
+test('更新时间不晚于盘上最后写入（留 1 分钟宽容）：晚 40 秒不算，晚 100 秒 Windows 拦、别的系统提示；查不到写入时间就不比', () => {
+  const writeMs = Date.parse('2026-12-17T10:36:20+08:00');
+  const ctx = { rel: 'a.md', home: null, roster, nowText: '2026-12-17 11:00', mtimeMs: writeMs };
+  assert.deepEqual(codes(checkText(HEAD('2026-12-17 10:00', '2026-12-17 10:36'), ctx)), []);
+  assert.deepEqual(codes(checkText(HEAD('2026-12-17 10:00', '2026-12-17 10:37'), ctx)), []);
+  const hit = checkText(HEAD('2026-12-17 10:00', '2026-12-17 10:38'), ctx);
+  assert.deepEqual(codes(hit), ['utime_after_write']); assert.ok(hit.violations[0].message.includes('2026-12-17 10:36'));
+  const mac = checkText(HEAD('2026-12-17 10:00', '2026-12-17 10:38'), { ...ctx, platform: 'darwin' });
+  assert.deepEqual(codes(mac), []); assert.equal(mac.hints[0].code, 'utime_after_write');
+  assert.deepEqual(codes(checkText(HEAD('2026-12-17 10:00', '2026-12-17 10:38'), { rel: 'a.md', home: null, roster, nowText: '2026-12-17 11:00' })), []);
+  // 新增和已跟踪一视同仁：不依赖任何 git 信息
+  assert.deepEqual(codes(checkText(HEAD('2026-12-17 10:00', '2026-12-17 10:38'), { ...ctx, isNew: true })), ['utime_after_write']);
+});
+
+test('已跟踪文件创建时间写晚：逐份 --follow 查首次入库并提示；一键修改回首次入库的分钟', () => {
+  const pastMs = Date.now() - 3600e3; const first = BJ(pastMs);
+  const past = new Date(pastMs + 8 * 3600e3).toISOString().slice(0, 19) + '+08:00';
+  mk('shared/late-ctime.md', HEAD('2026-01-01 08:00', '2026-01-01 08:00'));
+  commit('一小时前入库', past);
+  const late = BJ(Date.now() - 1800e3); // 比 now 早、比首次入库晚
+  mk('shared/late-ctime.md', HEAD(late, late));
+  git(['add', 'shared/late-ctime.md']);
+  const r = checkAll({ cwd: repo, staged: true, rosterPath });
+  const f = r.files.find(x => x.path === 'shared/late-ctime.md');
+  assert.ok(f.hints.some(h => h.code === 'late_ctime') || f.violations.some(v => v.code === 'late_ctime'), JSON.stringify(f));
+  assert.equal(f.violations.some(v => v.code === 'late_ctime'), LATE_BLOCKS);
+  const fixed = fsj(['--fix', '--staged']);
+  assert.equal(fixed.status, 0, fixed.stderr);
+  const text = readFileSync(p('shared/late-ctime.md'), 'utf8');
+  assert.ok(text.includes('ctime: ' + first + '\n'), text.slice(0, 120));
+  assert.ok(text.includes(`ctime: ${first}\n`), text.slice(0, 120));
+  const r2 = checkAll({ cwd: repo, staged: true, rosterPath });
+  assert.ok(!r2.files.some(x => !x.ok || x.hints.some(h => h.code === 'late_ctime')), JSON.stringify(r2.files));
+  commit('创建时间改回');
+});
+
+test('改过名的文件：跟着旧名查首次入库（相似度 90% 以上才算同一份）', () => {
+  const pastMs = Date.now() - 3600e3; const first = BJ(pastMs);
+  const past = new Date(pastMs + 8 * 3600e3).toISOString().slice(0, 19) + '+08:00';
+  mk('shared/renamed-origin.md', HEAD('2026-01-01 08:00', '2026-01-01 08:00') + '改名实验：这一行是这份文件独有的正文。\n');
+  commit('改名前的原件入库', past);
+  git(['mv', 'shared/renamed-origin.md', 'shared/renamed-now.md']);
+  commit('纯改名后提交');
+  const late = BJ(Date.now() - 1800e3); // 比现在早、比首次入库晚
+  mk('shared/renamed-now.md', HEAD(late, BJ(Date.now())) + '改名实验：这一行是这份文件独有的正文。\n');
+  git(['add', 'shared/renamed-now.md']);
+  const r = checkAll({ cwd: repo, staged: true, rosterPath });
+  const g = r.files.find(x => x.path === 'shared/renamed-now.md');
+  assert.equal(g.status, 'M', JSON.stringify(g));
+  assert.ok(g.hints.some(h => h.code === 'late_ctime') || g.violations.some(v => v.code === 'late_ctime'), JSON.stringify(g));
+  assert.equal(g.violations.some(v => v.code === 'late_ctime'), LATE_BLOCKS);
+  const fixed = fsj(['--fix', '--staged']);
+  assert.equal(fixed.status, 0, fixed.stderr + fixed.stdout);
+  assert.ok(readFileSync(p('shared/renamed-now.md'), 'utf8').includes('ctime: ' + first + '\n'));
+  const r2 = checkAll({ cwd: repo, staged: true, rosterPath });
+  assert.ok(!r2.files.some(x => !x.ok || x.hints.some(h => h.code === 'late_ctime')), JSON.stringify(r2.files));
+  commit('改名件创建时间改回后提交');
+});
+
+test('提交前钩子实跑：更新时间晚于盘上最后写入超过 1 分钟的被拦；一键修改回最后写入的那一分钟后放行', () => {
+  const nowMin = BJ(Date.now());
+  mk('shared/utime-after-write.md', HEAD(BJ(Date.now() - 600e3), nowMin));
+  const old = new Date(Date.now() - 300e3); // 把盘上最后写入时间拨回 5 分钟前
+  utimesSync(p('shared/utime-after-write.md'), old, old);
+  assert.equal(installHook(repo).installed, true);
+  git(['add', 'shared/utime-after-write.md']);
+  const blocked = rawCommit();
+  if (process.platform === 'win32') {
+    assert.notEqual(blocked.status, 0);
+    const out = blocked.stdout + blocked.stderr;
+    assert.ok(out.includes('utime 写着') && out.includes('最后一次真正写入') && !out.includes('比现在'), out);
+  }
+  const fixed = fsj(['--fix', '--staged']);
+  assert.equal(fixed.status, 0, fixed.stderr + fixed.stdout);
+  const text = readFileSync(p('shared/utime-after-write.md'), 'utf8');
+  assert.ok(text.includes(`utime: ${BJ(Date.now() - 300e3)}\n`), text.slice(0, 120));
+  const r = checkAll({ cwd: repo, staged: true, rosterPath });
+  assert.equal(r.failed, 0, JSON.stringify(r.files.filter(f => !f.ok)));
+  commit('更新时间改回后提交');
+  assert.equal(git(['log', '-1', '--format=%s']).trim(), '更新时间改回后提交');
+  assert.equal(installHook(repo, { uninstall: true }).removed, true);
+});
+
+test('提交前钩子实跑：过了 12-21，创建时间晚于首次进 git 的也被拦，一键修后放行', () => {
+  const pastMs = Date.now() - 3600e3;
+  const past = new Date(pastMs + 8 * 3600e3).toISOString().slice(0, 19) + '+08:00';
+  mk('shared/late-ctime-hook.md', HEAD('2026-01-01 08:00', '2026-01-01 08:00'));
+  commit('一小时前入库（钩子用）', past);
+  const late = BJ(Date.now() - 1800e3);
+  mk('shared/late-ctime-hook.md', HEAD(late, late));
+  git(['add', 'shared/late-ctime-hook.md']);
+  const env = { ...ENV, GIT_CONFIG_GLOBAL: join(tmp, 'gitconfig'), FSJ_TEAMS_JSON: rosterPath, FSJ_LATE_CTIME_BLOCK_FROM: '2000-01-01 00:00' };
+  assert.equal(installHook(repo).installed, true);
+  const blocked = spawnSync('git', ['-C', repo, '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'x'], { encoding: 'utf8', env });
+  assert.notEqual(blocked.status, 0);
+  assert.ok((blocked.stdout + blocked.stderr).includes('创建时间写晚了'), blocked.stdout + blocked.stderr);
+  const fixed = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/fsj.mjs', import.meta.url)), 'check', 'md', '--fix', '--staged'], { cwd: repo, encoding: 'utf8', env });
+  assert.equal(fixed.status, 0, fixed.stderr + fixed.stdout);
+  const ok = spawnSync('git', ['-C', repo, '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', '创建时间改回后提交'], { encoding: 'utf8', env });
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.equal(git(['log', '-1', '--format=%s']).trim(), '创建时间改回后提交');
   assert.equal(installHook(repo, { uninstall: true }).removed, true);
 });

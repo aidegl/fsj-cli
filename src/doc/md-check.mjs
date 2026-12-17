@@ -109,7 +109,7 @@ export function parseFrontmatter(text) {
 
 // ---------- 规则检查 ----------
 export function checkText(text, ctx) {
-  const { rel = '', isNew = false, enforceFilename = false, home = null, roster = null, prevText = null, fileLimit = FILE_LIMIT, homeCount = null, nowText = nowBj() } = ctx;
+  const { rel = '', isNew = false, enforceFilename = false, home = null, roster = null, prevText = null, fileLimit = FILE_LIMIT, homeCount = null, nowText = nowBj(), firstCommit = null, mtimeMs = NaN, platform = process.platform } = ctx;
   const violations = []; const hints = [];
   const bad = (code, message, line) => violations.push({ code, message, line: line || 1 });
   const p = parseFrontmatter(text);
@@ -159,6 +159,22 @@ export function checkText(text, ctx) {
   }
   if (timeKeys.ctime && timeKeys.utime && TIME_RE.test(String(timeKeys.ctime.value).trim()) && TIME_RE.test(String(timeKeys.utime.value).trim())
     && String(timeKeys.ctime.value).trim() > String(timeKeys.utime.value).trim()) bad('time_order', 'ctime 比 utime 还晚（创建时间不可能晚于最后更新时间），两个写反了', timeKeys.ctime.lineNo);
+
+  // 创建时间不能晚于这份文件第一次进 git 的时间（证据在 git 历史里，跟盘上的时间无关）。
+  // Windows 上 12-21 起拦；之前和非 Windows 先只提示（01 12-17 定，整改期限 12-20）
+  const cv = timeKeys.ctime ? String(timeKeys.ctime.value ?? '').trim() : '';
+  if (firstCommit && TIME_RE.test(cv) && cv <= nowText && cv > firstCommit) {
+    const msg = `ctime 写着「${cv}」，可是这份文件第一次进 git 是「${firstCommit}」——创建时间写晚了；改成「${firstCommit}」或更早`;
+    const code = 'late_ctime';
+    if (platform === 'win32' && nowText >= LATE_CTIME_BLOCK_FROM) bad(code, msg, timeKeys.ctime.lineNo); else hints.push({ code, message: msg, line: timeKeys.ctime.lineNo });
+  }
+  // 更新时间不能晚于这份文件最后一次真正写入的时间，留 1 分钟宽容（防跨分钟那几秒的钟差）。Windows 上直接拦，非 Windows 先只提示
+  const uv = timeKeys.utime ? String(timeKeys.utime.value ?? '').trim() : '';
+  if (Number.isFinite(mtimeMs) && TIME_RE.test(uv) && bjMs(uv) - mtimeMs > WRITE_TOLERANCE_MS) {
+    const msg = `utime 写着「${uv}」，可是这份文件最后一次真正写入是「${bjMinute(Math.floor(mtimeMs / 60000) * 60000)}」——更新时间写到了未来；改成最后写入的时间或更早`;
+    const code = 'utime_after_write';
+    if (platform === 'win32') bad(code, msg, timeKeys.utime.lineNo); else hints.push({ code, message: msg, line: timeKeys.utime.lineNo });
+  }
 
   if (prevText != null && timeKeys.utime && normEol(text) !== normEol(prevText)) {
     const prevU = parseFrontmatter(prevText).keys.find(k => k.name === 'utime');
@@ -475,8 +491,9 @@ export function collect({ cwd = process.cwd(), staged = false, targets = [], rep
 }
 
 // 一次读完全仓提交史：每个文件名 -> 提交分钟（北京时间，旧→新），改名跟着走
-function historyTimes(repoRoot) {
-  const r = gitRun(repoRoot, ['-c', 'core.quotepath=false', 'log', '--reverse', '--name-status', '-M', '--format=COMMIT%x09%aI']);
+function historyTimes(repoRoot, renameMin = null) {
+  // renameMin：认改名的相似度门槛（如 '90%'）；不给就用 git 默认的 50%
+  const r = gitRun(repoRoot, ['-c', 'core.quotepath=false', 'log', '--reverse', '--name-status', '-M' + (renameMin || ''), '--format=COMMIT%x09%aI']);
   if (r.status !== 0) throw new Error('git log 跑不了：' + r.stderr.toString().trim());
   const first = new Map(); const last = new Map(); const renameTo = new Map();
   let t = null;
@@ -486,12 +503,14 @@ function historyTimes(repoRoot) {
     if (line.startsWith('COMMIT\t')) { const d = new Date(line.slice(7).trim()); t = isNaN(d) ? null : bjMinute(d.getTime()); continue; }
     if (line[0] === 'C') { touch(line.split('\t')[2]); continue; }
     if (line[0] === 'R') { const [, from, to] = line.split('\t'); if (from && to) renameTo.set(from, to); touch(to); continue; }
+
     if (line[0] === 'D') continue;
     touch(line.slice(1).replace(/^\t+/, ''));
   }
   const canon = (p) => { let g = 0; while (renameTo.has(p) && g++ < 50) p = renameTo.get(p); return p; };
   const byCanon = new Map();
   for (const p of first.keys()) { const c = canon(p); const arr = byCanon.get(c) || []; arr.push(first.get(p), last.get(p)); byCanon.set(c, arr); }
+
   return (rel) => (byCanon.get(rel) || []).sort();
 }
 
@@ -516,6 +535,9 @@ export function checkAll({ cwd = process.cwd(), staged = false, targets = [], ro
   const heads = prevFiles.length ? readBlobs(repoRoot, prevFiles.map(f => 'HEAD:' + f.prevRel)) : null;
   const counts = new Map(); const homes = new Map(); const out = [];
   const nowText = nowBj(); // 整轮检查用同一个「现在」，免得跨过整分时前后文件标准不一
+  // 已跟踪文件才查「创建时间晚于首次进 git」：份数少逐份精查（--follow，每份一次 git），份数多先一趟粗筛
+  const histFiles = repoRoot ? files.filter(f => f.status === 'M' && (f.repo || repoRoot) === repoRoot) : [];
+  const firstOf = histFiles.length ? (histFiles.length > 4 ? historyFirst(repoRoot) : followFirst(repoRoot)) : null;
   for (const f of files) {
     const repo = f.repo || repoRoot;
     let text;
@@ -531,7 +553,9 @@ export function checkAll({ cwd = process.cwd(), staged = false, targets = [], ro
       if (!counts.has(home.dir)) counts.set(home.dir, countFiles(home.dir));
       homeCount = counts.get(home.dir);
     }
-    const r = checkText(text, { abs: f.abs, rel: f.rel, isNew: f.isNew === true, enforceFilename: f.isNew !== null, home, roster, prevText, fileLimit, homeCount, nowText });
+    const firstCommit = firstOf && f.status === 'M' ? firstOf(f.rel) : null;
+    let mtimeMs = NaN; try { mtimeMs = statSync(f.abs).mtimeMs; } catch { /* 文件不在盘上（比如只删没改）就不比 */ }
+    const r = checkText(text, { abs: f.abs, rel: f.rel, isNew: f.isNew === true, enforceFilename: f.isNew !== null, home, roster, prevText, fileLimit, homeCount, nowText, firstCommit, mtimeMs });
     out.push({ path: f.rel, status: f.status, ok: r.violations.length === 0, violations: r.violations, hints: r.hints });
   }
   const res = { repo_root: repoRoot, staged, file_limit: staged ? fileLimit : null, checked: out.length, failed: out.filter(x => !x.ok).length, files: out, skipped };
@@ -608,6 +632,36 @@ function rebuildText(text, p, actions, addLines) {
   return bom + L[0].text + (L[0].eol || eol) + body + add + src.slice(L[p.closeIdx].start);
 }
 
+// 「创建时间晚于首次进 git」从提示改成拦的起点（北京时间；01 12-17 定，整改期限 12-20）
+export const LATE_CTIME_BLOCK_FROM = process.env.FSJ_LATE_CTIME_BLOCK_FROM || '2026-12-21 00:00';
+// 更新时间允许比盘上最后写入晚这么多（跨分钟那几秒的钟差）
+const WRITE_TOLERANCE_MS = 60000;
+// 文档头里的「YYYY-MM-DD HH:mm」换成时间戳（北京时间）
+const bjMs = (minuteText) => Date.parse(minuteText + ':00+08:00');
+// 逐份 --follow 查第一次进 git 的分钟（跟着改名和复制走，最准；每份一次 git 进程，约 0.3 秒）
+function followFirst(repoRoot) {
+  const cache = new Map();
+  return (rel) => {
+    if (!cache.has(rel)) {
+      let best = '';
+      // 相似度门槛抬到 90%：几十份长得差不多的模板文档之间，别让 git 把这份认成另一份的改名件
+      const r = gitRun(repoRoot, ['-c', 'core.quotepath=false', 'log', '--follow', '-M90%', '--format=%aI', '--', rel]);
+      for (const line of (r.status === 0 ? r.stdout.toString('utf8') : '').split('\n')) {
+        const d = new Date(line.trim()); if (isNaN(d)) continue;
+        const m = bjMinute(d.getTime()); if (!best || m < best) best = m;
+      }
+      cache.set(rel, best);
+    }
+    return cache.get(rel);
+  };
+}
+// 一趟读完全仓提交史查第一次进 git 的分钟（快，约 1 秒；对大改过的文件可能查晚，只会少报不会冤枉）
+function historyFirst(repoRoot) {
+  // 相似度门槛同样抬到 90%，跟逐份 --follow 一条口径：几十份长得差不多的模板文档之间别认错来历
+  const times = historyTimes(repoRoot, '90%');
+  return (rel) => times(rel)[0] || '';
+}
+
 const EDIT_LABEL = {
   'identity:erp': '错表：ERP 成员表编号换成 HAP 用户表 UUID',
   'identity:placeholder': '身份号不是 UUID（拼音/工牌占位），换成据点主人的',
@@ -621,6 +675,8 @@ const EDIT_LABEL = {
   'time:swap': 'ctime 与 utime 写反，对调',
   'time:stale': '内容改了 utime 没动，更新到这次修改',
   'time:future': '时间写到了未来，改回真实时间',
+  'time:after_write': '更新时间写到了最后写入之后，改回最后写入的那一分钟',
+  'time:late_ctime': '创建时间写晚了，改回第一次进 git 的时间',
   'alias:missing': '补 aliases（取自一级标题）',
   'alias:add_cjk': 'aliases 里没有中文名，补一个（取自一级标题）',
   'dup:dup': '删掉重复的键',
@@ -629,7 +685,7 @@ const EDIT_LABEL = {
 const editLabel = (x) => EDIT_LABEL[`${x.kind}:${x.why}`] || `${x.kind}:${x.why}`;
 
 // 给一份文件定修法：能自动改的写进 edits，定不了的写进 manual，不该机器拍板的写进 held（整份不动）
-export function planFix({ text, rel, abs, home, roster, gitTimes = null, fileTimes = null, prevText = null, nowText = nowBj(), allowOwnerRewrite = false }) {
+export function planFix({ text, rel, abs, home, roster, gitTimes = null, fileTimes = null, prevText = null, nowText = nowBj(), allowOwnerRewrite = false, firstCommitOf = null, trackedRel = null, mtimeMs = NaN }) {
   const p = parseFrontmatter(text);
   const edits = []; const manual = []; const held = []; const covered = new Set();
   const note = (msg, codes = []) => { manual.push(msg); for (const c of codes) covered.add(c); };
@@ -695,7 +751,12 @@ export function planFix({ text, rel, abs, home, roster, gitTimes = null, fileTim
     const raw = k ? String(k.value ?? '').trim() : '';
     const loose = raw ? parseTimeLoose(raw) : null;
     if (loose && loose.minute) {
-      if (TIME_RE.test(raw)) return raw <= nowText ? { text: raw } : fixFuture(name, raw);
+      if (TIME_RE.test(raw)) {
+        if (raw > nowText) return fixFuture(name, raw);
+        // 创建时间没写到未来、但比这份文件第一次进 git 还晚：改回第一次进 git 的分钟（逐份 --follow 查准）
+        if (name === 'ctime' && trackedRel && firstCommitOf && (!first || raw > first)) { const fc = firstCommitOf(trackedRel); if (fc && raw > fc) return { text: fc, why: 'late_ctime' }; }
+        return { text: raw };
+      }
       const norm = `${loose.date} ${loose.minute}`;
       return norm <= nowText ? { text: norm, why: 'precision' } : fixFuture(name, raw);
     }
@@ -723,6 +784,12 @@ export function planFix({ text, rel, abs, home, roster, gitTimes = null, fileTim
   };
   const ct = normTime('ctime', ck); const ut = normTime('utime', ukk);
   if (ct.check) note(ct.check, [ct.code]); if (ut.check) note(ut.check, [ut.code]);
+  // 更新时间写到了「最后一次真正写入」之后：改回最后写入的那一分钟；创建时间比最后写入还晚的不可能，改回查得到的更早真实时间
+  const mt = Number.isFinite(mtimeMs) ? bjMinute(Math.floor(mtimeMs / 60000) * 60000) : '';
+  if (!ut.check && ut.text && mt && bjMs(ut.text) - mtimeMs > WRITE_TOLERANCE_MS) { ut.text = mt; ut.why = 'after_write'; }
+  if (!ct.check && ct.text && mt && ct.text > mt) {
+    ct.text = [firstCommitOf && trackedRel ? firstCommitOf(trackedRel) : '', first, fileTimes ? fileTimes.birth : ''].filter(x => x && x <= mt).sort()[0] || mt; ct.why = 'late_ctime';
+  }
   let swapped = false;
   if (ck && ukk && ct.text && ut.text && TIME_RE.test(String(ck.value ?? '').trim()) && TIME_RE.test(String(ukk.value ?? '').trim()) && ct.text > ut.text) {
     [ct.text, ut.text] = [ut.text, ct.text]; swapped = true;
@@ -780,7 +847,8 @@ export function planFix({ text, rel, abs, home, roster, gitTimes = null, fileTim
   if (next === text) return unchanged();
   const before_header = p.has && p.closed ? text.slice(0, p.bodyStart) : '';
   const after_header = next.slice(0, next.length - (text.length - before_header.length));
-  for (const x of checkText(next, { abs, rel, isNew: false, home, roster }).violations) if (!covered.has(x.code)) manual.push(x.message);
+  const fc = trackedRel && firstCommitOf ? firstCommitOf(trackedRel) : null;
+  for (const x of checkText(next, { abs, rel, isNew: false, home, roster, firstCommit: fc, mtimeMs }).violations) if (!covered.has(x.code)) manual.push(x.message);
   return { text: next, edits, manual: uniq(manual), held, before_header, after_header };
 }
 
@@ -803,6 +871,8 @@ export function fixAll({ cwd = process.cwd(), staged = false, targets = [], rost
   const dirtyByRepo = new Map(); const timesByRepo = new Map();
   const getDirty = (repo) => { if (!dirtyByRepo.has(repo)) dirtyByRepo.set(repo, dirtySet(repo)); return dirtyByRepo.get(repo); };
   const getTimes = (repo) => { if (!timesByRepo.has(repo)) timesByRepo.set(repo, historyTimes(repo)); return timesByRepo.get(repo); };
+  const followsByRepo = new Map();
+  const getFollow = (repo) => { if (!followsByRepo.has(repo)) followsByRepo.set(repo, followFirst(repo)); return followsByRepo.get(repo); };
   const blobs = staged ? readBlobs(repoRoot, files.map(f => ':' + f.rel)) : null;
   const prevFiles = staged ? files.filter(isModified) : [];
   const heads = prevFiles.length ? readBlobs(repoRoot, prevFiles.map(f => 'HEAD:' + f.prevRel)) : null;
@@ -820,7 +890,9 @@ export function fixAll({ cwd = process.cwd(), staged = false, targets = [], rost
     if (home) homes.set(home.dir, home);
     const prevText = heads && isModified(f) ? heads.get('HEAD:' + f.prevRel) : null;
     const timesOf = staged || !repo ? null : getTimes(repo);
-    const r = planFix({ text, rel: f.rel, abs: f.abs, home, roster, gitTimes: timesOf ? timesOf(f.rel) : [], fileTimes: staged || !repo ? fsTimes(f.abs) : null, prevText, allowOwnerRewrite: staged || withCross });
+    // 已跟踪的文件才有「第一次进 git」可比（本次提交里的改名件、复制件算新件，不比）
+    const trackedRel = repo && f.status === 'M' ? f.rel : null;
+    const r = planFix({ text, rel: f.rel, abs: f.abs, home, roster, gitTimes: timesOf ? timesOf(f.rel) : [], fileTimes: staged || !repo ? fsTimes(f.abs) : null, prevText, allowOwnerRewrite: staged || withCross, firstCommitOf: trackedRel && repo ? getFollow(repo) : null, trackedRel, mtimeMs: (() => { try { return statSync(f.abs).mtimeMs; } catch { return NaN; } })() });
     if (r.held.length) { held.push({ path: f.rel, abs: f.abs, ...r.held[0] }); continue; }
     entries.push({ path: f.rel, abs: f.abs, before_header: r.before_header || '', after_header: r.after_header || '', changed: r.text !== text, edits: r.edits, manual: r.manual, text: r.text });
   }
@@ -1012,6 +1084,8 @@ function printCheck(res, { hook = false, json = false } = {}) {
   const where = res.staged ? '本次暂存' : '指定范围';
   console.log(`【check md】查了${where}内 ${res.files.length} 份 .md：${res.files.length - bad.length} 份合规，${bad.length} 份不合规` + (res.skipped.length ? `，另有 ${res.skipped.length} 份在豁免范围（外部独立仓库 / archive / tmp / .gitignore 排除等）没查` : ''));
   if (bad.length && hook) console.log('✘ 提交被拦下：下面这些文档头不合规，改好再提交');
+  // 提交时先把「暂时只提示不拦」的两条亮出来，让人知道以后会被拦
+  if (hook) for (const f of res.files) for (const h of f.hints) if (h.code === 'late_ctime' || (h.code === 'utime_after_write' && process.platform !== 'win32')) console.log(`△（先提示不拦，${h.code === 'late_ctime' ? '12-21 起' : '实测后'}改拦）${f.path}  ${h.message}`);
   for (const f of bad) { console.log(`✘ ${f.path}`); for (const v of f.violations) console.log(`    第 ${v.line} 行  ${v.message}`); }
   if (!hook) for (const f of res.files) for (const h of f.hints) console.log(`△ ${f.path}  ${h.message}`);
   if (!hook) printOutposts(res.outposts);
@@ -1050,7 +1124,8 @@ const USAGE = `fsj check md — 文档头安检门
                                          跨人/历史转交的默认只列不改，核对无误后加 --with-cross 一起改
   fsj check md --restore <清单.json>    按清单撤销一次修复
   fsj check md --install-hook | --uninstall-hook [仓库路径]
-规矩：.md 开头必须有 user_rowid / ctime / utime / aliases 四项，键名小写下划线，时间写成「2026-12-13 19:49」、不能晚于当前时刻；
+规矩：.md 开头必须有 user_rowid / ctime / utime / aliases 四项，键名小写下划线，时间写成「2026-12-13 19:49」、不能晚于当前时刻、不能晚于这份文件最后一次真正写入的时间；
+      已跟踪文件的创建时间不能晚于它第一次进 git 的时间（Windows 上 12-21 起拦，之前只提示）；
       外部独立仓库、archive/、tmp/、.gitignore 排除的不查；据点超过 100 个文件时不能再往里新建文档。`;
 
 export async function run(argv, { json = false } = {}) {
