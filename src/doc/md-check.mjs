@@ -109,7 +109,7 @@ export function parseFrontmatter(text) {
 
 // ---------- 规则检查 ----------
 export function checkText(text, ctx) {
-  const { rel = '', isNew = false, enforceFilename = false, home = null, roster = null, prevText = null, fileLimit = FILE_LIMIT, homeCount = null } = ctx;
+  const { rel = '', isNew = false, enforceFilename = false, home = null, roster = null, prevText = null, fileLimit = FILE_LIMIT, homeCount = null, nowText = nowBj() } = ctx;
   const violations = []; const hints = [];
   const bad = (code, message, line) => violations.push({ code, message, line: line || 1 });
   const p = parseFrontmatter(text);
@@ -154,6 +154,8 @@ export function checkText(text, ctx) {
     const raw = String(k.raw ?? '').trim();
     const unq = (/^"([^"]*)"$/.exec(raw) || /^'([^']*)'$/.exec(raw))?.[1] ?? raw;
     if (!TIME_RE.test(unq)) bad('bad_' + name, `${name} 写成了「${raw.slice(0, 40)}」，要写成「2026-12-13 19:49」（北京时间、精确到分、不带秒和时区、不带尾注）`, k.lineNo);
+    // 时间不许写到未来：格式对、但比当前时刻还晚（多半是凭推算写的），照样拦
+    else if (unq > nowText) bad('future_' + name, `${name} 写着「${unq}」，可是现在才「${nowText}」——时间不能晚于当前时刻，不许凭推算往未来写；改成现在的真实时间或更早`, k.lineNo);
   }
   if (timeKeys.ctime && timeKeys.utime && TIME_RE.test(String(timeKeys.ctime.value).trim()) && TIME_RE.test(String(timeKeys.utime.value).trim())
     && String(timeKeys.ctime.value).trim() > String(timeKeys.utime.value).trim()) bad('time_order', 'ctime 比 utime 还晚（创建时间不可能晚于最后更新时间），两个写反了', timeKeys.ctime.lineNo);
@@ -513,6 +515,7 @@ export function checkAll({ cwd = process.cwd(), staged = false, targets = [], ro
   const prevFiles = staged ? files.filter(isModified) : [];
   const heads = prevFiles.length ? readBlobs(repoRoot, prevFiles.map(f => 'HEAD:' + f.prevRel)) : null;
   const counts = new Map(); const homes = new Map(); const out = [];
+  const nowText = nowBj(); // 整轮检查用同一个「现在」，免得跨过整分时前后文件标准不一
   for (const f of files) {
     const repo = f.repo || repoRoot;
     let text;
@@ -528,7 +531,7 @@ export function checkAll({ cwd = process.cwd(), staged = false, targets = [], ro
       if (!counts.has(home.dir)) counts.set(home.dir, countFiles(home.dir));
       homeCount = counts.get(home.dir);
     }
-    const r = checkText(text, { abs: f.abs, rel: f.rel, isNew: f.isNew === true, enforceFilename: f.isNew !== null, home, roster, prevText, fileLimit, homeCount });
+    const r = checkText(text, { abs: f.abs, rel: f.rel, isNew: f.isNew === true, enforceFilename: f.isNew !== null, home, roster, prevText, fileLimit, homeCount, nowText });
     out.push({ path: f.rel, status: f.status, ok: r.violations.length === 0, violations: r.violations, hints: r.hints });
   }
   const res = { repo_root: repoRoot, staged, file_limit: staged ? fileLimit : null, checked: out.length, failed: out.filter(x => !x.ok).length, files: out, skipped };
@@ -617,6 +620,7 @@ const EDIT_LABEL = {
   'time:unparsed': '认不出的时间写法重写',
   'time:swap': 'ctime 与 utime 写反，对调',
   'time:stale': '内容改了 utime 没动，更新到这次修改',
+  'time:future': '时间写到了未来，改回真实时间',
   'alias:missing': '补 aliases（取自一级标题）',
   'alias:add_cjk': 'aliases 里没有中文名，补一个（取自一级标题）',
   'dup:dup': '删掉重复的键',
@@ -690,7 +694,11 @@ export function planFix({ text, rel, abs, home, roster, gitTimes = null, fileTim
   const normTime = (name, k) => {
     const raw = k ? String(k.value ?? '').trim() : '';
     const loose = raw ? parseTimeLoose(raw) : null;
-    if (loose && loose.minute) return TIME_RE.test(raw) ? { text: raw } : { text: `${loose.date} ${loose.minute}`, why: 'precision' };
+    if (loose && loose.minute) {
+      if (TIME_RE.test(raw)) return raw <= nowText ? { text: raw } : fixFuture(name, raw);
+      const norm = `${loose.date} ${loose.minute}`;
+      return norm <= nowText ? { text: norm, why: 'precision' } : fixFuture(name, raw);
+    }
     if (loose && loose.date) {
       if (name === 'ctime') {
         const onDate = pool.find(x => x.startsWith(loose.date));
@@ -705,6 +713,13 @@ export function planFix({ text, rel, abs, home, roster, gitTimes = null, fileTim
     const t = first ? (name === 'ctime' ? first : last) : fileTimes ? (name === 'ctime' ? fileTimes.birth : fileTimes.mtime) : '';
     if (!t) return { check: `补不了 ${name}（查不到提交记录），请本人补`, code: 'missing_' + name };
     return { text: t, why: raw ? 'unparsed' : 'missing' };
+  };
+  // 写到未来的时间怎么改回真实时间：utime 改成现在（改文档头本身就是一次修改）；ctime 只认查得到的更早真实时间（暂存模式看文件创建时间，否则看 Git 首次提交），查不到就留给本人
+  const fixFuture = (name, raw) => {
+    if (name === 'utime') return { text: nowText, why: 'future' };
+    const ev = [first, fileTimes ? fileTimes.birth : ''].filter(x => x && x <= nowText).sort()[0];
+    if (ev) return { text: ev, why: 'future' };
+    return { check: `ctime 写着「${String(raw).slice(0, 40)}」，比现在（${nowText}）还晚，又查不到这份文件更早的真实时间，请本人核对后改成当前时刻或更早`, code: 'future_ctime' };
   };
   const ct = normTime('ctime', ck); const ut = normTime('utime', ukk);
   if (ct.check) note(ct.check, [ct.code]); if (ut.check) note(ut.check, [ut.code]);
@@ -1035,7 +1050,7 @@ const USAGE = `fsj check md — 文档头安检门
                                          跨人/历史转交的默认只列不改，核对无误后加 --with-cross 一起改
   fsj check md --restore <清单.json>    按清单撤销一次修复
   fsj check md --install-hook | --uninstall-hook [仓库路径]
-规矩：.md 开头必须有 user_rowid / ctime / utime / aliases 四项，键名小写下划线，时间写成「2026-12-13 19:49」；
+规矩：.md 开头必须有 user_rowid / ctime / utime / aliases 四项，键名小写下划线，时间写成「2026-12-13 19:49」、不能晚于当前时刻；
       外部独立仓库、archive/、tmp/、.gitignore 排除的不查；据点超过 100 个文件时不能再往里新建文档。`;
 
 export async function run(argv, { json = false } = {}) {

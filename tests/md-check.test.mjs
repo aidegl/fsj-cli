@@ -371,3 +371,53 @@ test('豁免第三方开源项目（含 .github）与明道云官方技能包（
   assert.ok(ownSkill && !ownSkill.ok, '我方自建 fsj-* 技能必须保留检查');
 });
 
+
+test('时间不许写到未来：ctime/utime 比「现在」还晚就拦；等于现在不拦；不传现在就用真实时钟', () => {
+  const head = (c, u) => `---\nuser_rowid: ${A}\nctime: ${c}\nutime: ${u}\naliases: [甲]\n---\n正文\n`;
+  const NOW = '2026-12-17 10:36'; const ctx = { rel: 'a.md', home: null, roster, nowText: NOW };
+  assert.deepEqual(codes(checkText(head('2026-12-17 10:00', '2026-12-17 10:36'), ctx)), []);
+  assert.deepEqual(codes(checkText(head('2026-12-17 10:00', '2026-12-17 10:37'), ctx)), ['future_utime']);
+  assert.deepEqual(codes(checkText(head('2026-12-17 10:40', '2026-12-17 10:45'), ctx)), ['future_ctime', 'future_utime']);
+  assert.deepEqual(codes(checkText(head('2026-12-17 10:40', '2026-12-16 18:00'), ctx)), ['future_ctime', 'time_order']);
+  const v = checkText(head('2026-12-17 10:00', '2026-12-17 10:45'), ctx).violations[0];
+  assert.equal(v.line, 4); assert.ok(v.message.includes(NOW), v.message);
+  const later = new Date(Date.now() + 13 * 3600e3).toISOString().slice(0, 16).replace('T', ' ');
+  assert.ok(codes(checkText(head('2026-01-01 08:00', later), { rel: 'a.md', home: null, roster })).includes('future_utime'), later);
+  assert.ok(!codes(checkText(GOOD, { rel: 'a.md', home: null, roster })).some(c => c.startsWith('future_')), '过去的时间不误伤');
+});
+
+test('一键修认「写到未来」：utime 改回现在，ctime 改回 Git 首次提交分钟；查不到更早真实时间的留给本人', () => {
+  const later = (min) => new Date(Date.now() + min * 60e3 + 8 * 3600e3).toISOString().slice(0, 16).replace('T', ' ');
+  const text = `---\nuser_rowid: ${A}\nctime: ${later(4)}\nutime: ${later(9)}\naliases: [写到未来]\n---\n正文\n`;
+  mk('shared/notes-future.md', text);
+  commit('未来时间入库');
+  const m = fixAll({ cwd: repo, targets: ['shared/notes-future.md'], rosterPath, apply: false });
+  const e = m.entries[0];
+  assert.ok(e, JSON.stringify(m));
+  assert.ok(!e.after_header.includes(`ctime: ${later(4)}`) && !e.after_header.includes(`utime: ${later(9)}`), e.after_header);
+  assert.ok(e.edits.filter(x => x.why === 'future').length === 2, JSON.stringify(e.edits));
+  assert.ok(!m.manual.some(x => x.path === 'shared/notes-future.md'), JSON.stringify(m.manual));
+  const noEvidence = planFix({ text, rel: 'x.md', home: null, roster });
+  assert.ok(noEvidence.manual.some(n => n.includes('比现在') && n.includes('更早的真实时间')), JSON.stringify(noEvidence.manual));
+});
+
+test('提交前钩子实跑：时间写到未来的提交被拦；一键修把时间改回真实时间后放行', () => {
+  assert.equal(installHook(repo).installed, true);
+  const later = (min) => new Date(Date.now() + min * 60e3 + 8 * 3600e3).toISOString().slice(0, 16).replace('T', ' ');
+  mk('shared/notes-future-new.md', `---\nuser_rowid: ${A}\nctime: ${later(4)}\nutime: ${later(9)}\naliases: [写到未来]\n---\n正文\n`);
+  git(['add', 'shared/notes-future-new.md']);
+  const blocked = rawCommit();
+  assert.notEqual(blocked.status, 0);
+  const out = blocked.stdout + blocked.stderr;
+  assert.ok(out.includes('不能晚于当前时刻') && out.includes('ctime 写着') && out.includes('utime 写着'), out);
+  const fixed = fsj(['--fix', '--staged']);
+  assert.equal(fixed.status, 0, fixed.stderr + fixed.stdout);
+  const h = readFileSync(p('shared/notes-future-new.md'), 'utf8');
+  assert.ok(!h.includes(`ctime: ${later(4)}`) && !h.includes(`utime: ${later(9)}`), h);
+  assert.equal(git(['diff', '--name-only']).trim(), '', '修复后应已重新暂存');
+  const r = checkAll({ cwd: repo, staged: true, rosterPath });
+  assert.equal(r.failed, 0, JSON.stringify(r.files.filter(f => !f.ok)));
+  commit('未来时间修好后提交');
+  assert.equal(git(['log', '-1', '--format=%s']).trim(), '未来时间修好后提交');
+  assert.equal(installHook(repo, { uninstall: true }).removed, true);
+});
