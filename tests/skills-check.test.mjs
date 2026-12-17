@@ -59,6 +59,7 @@ test('SKILLS-2: catches unauthorized directory in user global or org dir and exi
     assert.match(cli.stdout, /remotion-rogue/);
     assert.match(cli.stdout, /hyperframes-unapproved/);
     assert.match(cli.stdout, /P0/);
+    assert.match(cli.stdout, /找当班的 052 慕容风或 047 林璟鉴/, '被拦的人要知道找谁');
   } finally {
     rmSync(fx.dir, { recursive: true, force: true });
   }

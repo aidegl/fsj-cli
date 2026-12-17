@@ -120,6 +120,7 @@ export function formatSkillsReport(res) {
     lines.push(`       完整路径：${v.path}`);
   }
   lines.push('  处理：非全机/全员通用技能一律挪回个人据点 .claude/skills/；确需入白名单须经东城或 01 审批并登记白名单。');
+  lines.push('  被拦的人不用等谁来通知：在 Orca 里找当班的 052 慕容风或 047 林璟鉴，他们把越权技能挪进隔离目录后你再提交一次就通；两位都不在就找 01。');
   return lines.join('\n');
 }
 
