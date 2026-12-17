@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { openMemDb, ensureSubconsciousTables, readConfig, nowIso8 } from './schema.mjs';
 import { applyProposals, isForbiddenAction, readPrivatePhraseFile, findSecret } from './guard.mjs';
 import { detectNewTask } from './task-gate.mjs';
-import { deliverReminders, formatReminderContext } from './reminder.mjs';
+import { deliverReminders, formatReminderContext, resolveThreshold } from './reminder.mjs';
+import { computeReminderStats } from './governance.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const FSJ_ROOT = resolve(HERE, '../..');
@@ -767,7 +768,8 @@ export async function runDigestOnce(opts = {}) {
 }
 
 // 干活前递提醒（会话钩子入口，零模型调用）：判断是新活才递，最多 3 条，落库留痕
-export function ask({ dbPath, agentId, prompt, sessionId = 'manual', privatePhrases = null, now = Date.now(), isTest = false, db: givenDb = null } = {}) {
+// 门槛采甲（01 12-17 定）：按人可配——ask 显式 threshold > env FSJ_REMINDER_THRESHOLD_<AGENTID> > env FSJ_REMINDER_THRESHOLD > 10
+export function ask({ dbPath, agentId, prompt, sessionId = 'manual', privatePhrases = null, now = Date.now(), isTest = false, db: givenDb = null, threshold = undefined, rng = undefined } = {}) {
   const full = resolve(dbPath || resolve(process.cwd(), 'workspace/memory/memory.db'));
   if (!existsSync(full)) return { isNew: false, reason: 'no_db', rows: [], context: '' };
   const db = givenDb || openMemDb(full);
@@ -784,7 +786,7 @@ export function ask({ dbPath, agentId, prompt, sessionId = 'manual', privatePhra
 
     const sensitive = Boolean(findSecret(task.taskText, phrases));
     const storedText = sensitive ? '（内容含敏感信息，未入库）' : task.taskText;
-    const rows = deliverReminders(db, { agentId: o.agentId, sessionId, task: { ...task, taskText: storedText, matchText: task.taskText }, privatePhrases: phrases, isTest });
+    const rows = deliverReminders(db, { agentId: o.agentId, sessionId, task: { ...task, taskText: storedText, matchText: task.taskText }, privatePhrases: phrases, isTest, threshold: resolveThreshold(o.agentId, threshold), rng: rng ?? Math.random });
     db.prepare(`
       INSERT INTO subconscious_tasks (id, agent_id, session_id, task_text, reminders_count, detected_at)
       VALUES (?, ?, ?, ?, ?, ?)
@@ -805,14 +807,9 @@ export function readSubconsciousStatus({ dbPath, agentId = null, runtimeDir = un
   const db = openMemDb(full);
   try {
     ensureSubconsciousTables(db);
-    const rem = db.prepare(`
-      SELECT
-        SUM(CASE WHEN is_test = 0 AND trim(coalesce(task_id, '')) != '' THEN 1 ELSE 0 END) AS delivered,
-        SUM(CASE WHEN is_test = 0 AND feedback IN ('useful', 'rework_avoided') THEN 1 ELSE 0 END) AS useful,
-        SUM(CASE WHEN is_test = 0 AND feedback = 'rework_avoided' THEN 1 ELSE 0 END) AS rework_avoided,
-        SUM(CASE WHEN is_test = 0 AND feedback IS NULL THEN 1 ELSE 0 END) AS pending
-      FROM subconscious_reminders
-    `).get();
+    // 统一口径（026 12-17 定）：sub status 与 governance 只留一份算法——直接调 computeReminderStats
+    // （滤测试件与空任务编号；有用/没用上/待反馈同源；旧的手写 SQL 已删，免得两处数对不上）
+    const rem = computeReminderStats(db, { recentLimit: 0 });
     const guard = db.prepare(`
       SELECT
         SUM(CASE WHEN light = 'red' THEN 1 ELSE 0 END) AS red_blocked,
@@ -830,7 +827,16 @@ export function readSubconsciousStatus({ dbPath, agentId = null, runtimeDir = un
       insights_active: Number(db.prepare("SELECT COUNT(*) AS c FROM subconscious_insights WHERE status = 'active'").get().c),
       digests_done: Number(db.prepare("SELECT COUNT(*) AS c FROM subconscious_digests WHERE status != 'error'").get().c),
       guard: { red_blocked: Number(guard.red_blocked || 0), yellow_drafts: Number(guard.yellow_drafts || 0) },
-      reminders: { delivered: Number(rem.delivered || 0), useful: Number(rem.useful || 0), rework_avoided: Number(rem.rework_avoided || 0), pending: Number(rem.pending || 0) },
+      reminders: {
+        delivered: rem.delivered,
+        useful: rem.useful,
+        rework_avoided: rem.rework_avoided,
+        pending: rem.pending,
+        useful_rate: rem.useful_rate,
+        unused: rem.unused,
+        no_feedback: rem.no_feedback,
+        old_useful_rate: rem.old_useful_rate,
+      },
       // 只报状态和条数，不读出词本身
       private_phrases: (() => { const p = readPrivatePhraseFile(o.privatePatternsPath); return { state: p.state, count: p.phrases.length }; })(),
     };

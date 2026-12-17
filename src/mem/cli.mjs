@@ -6,6 +6,7 @@ import {
   addCausal,
   addField,
   computeFieldHealth,
+  countReminders,
   createBizTable,
   deprecateField,
   inspectSchema,
@@ -402,23 +403,29 @@ export async function run(rawArgs, { json = false } = {}) {
     const db = openMemDb(dbPath);
     try {
       if (action === 'list') {
-        const rows = listReminders(db, {
+        // 「共 N 条」印表里的真实总数（026 12-17：此前印的是列出来的条数，会骗人）；--limit 只管列多少条，默认 30
+        const filters = {
           taskId: flags.task || null,
           feedback: flags.feedback || null,
           includeTest: Boolean(flags['include-test']),
-          limit: flags.limit ? Number(flags.limit) : 30,
-        });
-        emit({ count: rows.length, items: rows }, (r) =>
-          `【mem reminder list】共 ${r.count} 条\n` +
+        };
+        const total = countReminders(db, filters);
+        const rows = listReminders(db, { ...filters, limit: flags.limit ? Number(flags.limit) : 30 });
+        emit({ count: total, shown: rows.length, items: rows }, (r) =>
+          `【mem reminder list】共 ${r.count} 条（本次列出 ${r.shown} 条，--limit 可调）\n` +
           r.items.map((x) => `- ${x.id} [${x.feedback || '待反馈'}] (${x.delivered_at.slice(0, 16).replace('T', ' ')}) ${x.title} — ${x.summary.slice(0, 60)}`).join('\n')
         );
         return;
       }
       if (action === 'feedback') {
         if (!flags.id || !flags.value) {
-          throw new Error('用法：fsj mem reminder feedback --db <path> --id <REM-xxx> --value useful|irrelevant|rework_avoided [--note "..."]');
+          throw new Error('用法：fsj mem reminder feedback --db <path> --id <REM-xxx> --value used|unused|useful|irrelevant|rework_avoided [--note "..."]（用上／没用上，没用上含没反馈的）');
         }
-        const res = recordReminderFeedback(db, { id: flags.id, feedback: flags.value, note: flags.note || '' });
+        // 别名（026 12-17）：used=useful（含避开返工走全称）、unused=irrelevant；库里存的全称不变
+        const FEEDBACK_ALIASES = { used: 'useful', unused: 'irrelevant' };
+        const rawValue = String(flags.value);
+        const value = FEEDBACK_ALIASES[rawValue.toLowerCase()] ?? rawValue;
+        const res = recordReminderFeedback(db, { id: flags.id, feedback: value, note: flags.note || '' });
         emit(res, (r) => `【mem reminder feedback】✓ ${r.id} 已记录反馈：${r.feedback}${r.feedback_note ? '（' + r.feedback_note + '）' : ''}`);
         return;
       }

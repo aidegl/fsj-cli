@@ -68,7 +68,7 @@ export function readAgentMemOverview({ id = 'unknown', label = '', dbPath }) {
       schema_version: cfg.schemaVersion,
       ts: nowIso8(),
       entropy_score: s.entropy_score,
-      score_model: s.score_model || 'real_reminder_value_v1',
+      score_model: s.score_model || 'real_reminder_value_v2',
       schema_norm_pct: s.schema_norm_pct,
       schema_norm_rate: s.schema_norm_rate,
       avg_confidence: s.avg_confidence,

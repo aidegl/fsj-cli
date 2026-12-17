@@ -59,7 +59,7 @@ aliases:
 | `D:\Item\fsj-cli\src\svc\api-server.mjs` | 本机 `127.0.0.1:8799` HTTP 接口，供悬浮窗与网页状态页读取 |
 | `D:\Item\fsj-cli\scripts\fsj-svc-tray.ps1` | Windows WPF 桌面悬浮窗（胶囊态 / 展开守护页 / 进化页 / 抽屉 / 离屏截图模式） |
 | `D:\Item\fsj-cli\src\mem\schema.mjs` | L1 系统锁死表建表与无损迁移（当前 Schema 版本 `2.1.0`） |
-| `D:\Item\fsj-cli\src\mem\governance.mjs` | 实战总分公式（`real_reminder_value_v1`）、提醒落库、反馈与 3 次无关自动归档、结构诊断指标 |
+| `D:\Item\fsj-cli\src\mem\governance.mjs` | 实战总分公式（`real_reminder_value_v2`）、提醒落库、反馈与 3 次无关自动归档、结构诊断指标 |
 | `D:\Item\fsj-cli\src\mem\overview.mjs` | 供悬浮窗只读读取各成员的实战总分、提醒列表、Schema 与因果统计 |
 | `D:\Item\fsj-cli\src\mem\guard.mjs` | 红黄绿灯硬判定唯一出口（`classify` / `authorize` / `appendDraft` / `applyProposals` / `runGuardSelfTest`） |
 | `D:\Item\fsj-cli\src\mem\task-gate.mjs` | 零模型消耗的本地「是否开新活」闸门与任务 ID 生成 |
@@ -180,28 +180,27 @@ aliases:
 
 ---
 
-## 4. 实战总分公式（`real_reminder_value_v1`）
+## 4. 实战总分公式（`real_reminder_value_v2`，026 12-17 定稿）
 
 实现位置：`D:\Item\fsj-cli\src\mem\governance.mjs`（`computeRealValueScore`）。
+
+口径（第二版起）：用上率＝用上 ÷ 递出（没用上＝「无关」＋没反馈）；旧算法（÷有反馈）暂留 `old_useful_rate` 两周对照。模型名 v1→v2 改名，避免新旧两套数混进同一张趋势图。
 
 只取 `subconscious_reminders` 中满足 `is_test = 0 AND trim(task_id) != ''` 的记录：
 
 - `delivered`：真实递出总条数
-- `useful`：`feedback IN ('useful', 'rework_avoided')` 的条数（避开一次返工也算确认有用）
-- `rework_avoided`：`feedback = 'rework_avoided'` 的条数
-- `irrelevant`：`feedback = 'irrelevant'` 的条数
-- `judged = useful + irrelevant`
+- `useful`：`feedback IN ('useful', 'rework_avoided')` 的条数（避开一次返工也算用上）
+- `useful_rate = useful / delivered`（新口径）
+- `old_useful_rate = useful / judged`（旧口径，暂留对照）
 
-计算规则：
+计算规则（悬浮窗折算分）：
 
-1. 若 `delivered === 0` 或 `judged === 0` 或 `useful === 0`：**直接返回 `0`**（零白送）。
-2. 否则：
-   - `usefulRate = useful / judged`
-   - `usefulPart = usefulRate × min(1, useful / 10) × 60`（满分 60，至少累计 10 次确认有用才打满样本系数）
-   - `reworkPart = min(1, rework_avoided / 5) × (0.5 + 0.5 × usefulRate) × 40`（满分 40，至少 5 次真实避开返工才打满）
-   - `entropy_score = clamp(round(usefulPart + reworkPart), 0, 100)`
+1. 若 `delivered === 0` 或 `useful_rate === 0`：**直接返回 `0`**（零白送）。
+2. 否则：`entropy_score = clamp(round(useful_rate × min(1, delivered / 50) × 100), 0, 100)`（递满 50 条算满）。
 
-示例（052 试点实测）：递出 5 条、确认有用 3 条、无关 2 条、避开返工 0 条 → `usefulRate = 0.6`，`usefulPart = 0.6 × 0.3 × 60 = 10.8`，`reworkPart = 0` → 实战总分 **`11 / 100`**。
+原始两数（用上率、递出条数）在 `reminders` 块直接看，不靠这个折算分。
+
+示例：递出 5 条、用上 3 条（无关 2）→ `useful_rate = 0.6`，折算 `0.6 × 0.1 × 100 = 6` → **`6 / 100`**（v1 同场景是 11）。
 
 ---
 

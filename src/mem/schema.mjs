@@ -305,7 +305,8 @@ export function ensureSubconsciousTables(db) {
       feedback TEXT CHECK (feedback IS NULL OR feedback IN ('useful', 'irrelevant', 'rework_avoided')),
       feedback_note TEXT,
       feedback_at TEXT,
-      is_test INTEGER NOT NULL DEFAULT 0 CHECK (is_test IN (0, 1))
+      is_test INTEGER NOT NULL DEFAULT 0 CHECK (is_test IN (0, 1)),
+      is_probe INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS idx_sub_rem_task ON subconscious_reminders(task_id, is_test);
     CREATE INDEX IF NOT EXISTS idx_sub_rem_fb ON subconscious_reminders(is_test, feedback);
@@ -333,6 +334,20 @@ export function ensureSubconsciousTables(db) {
       ts TEXT NOT NULL,
       PRIMARY KEY (agent_id, source_path)
     );
+
+    -- 门槛挑选留痕（01 12-17 定采甲：每次挑提醒记「过门槛几条／拦掉几条」，026 盯盘复盘用）
+    CREATE TABLE IF NOT EXISTS subconscious_gate_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ts TEXT NOT NULL,
+      agent_id TEXT NOT NULL,
+      task_id TEXT,
+      threshold REAL NOT NULL,
+      candidates_passed INTEGER NOT NULL DEFAULT 0,
+      candidates_blocked INTEGER NOT NULL DEFAULT 0,
+      probes_picked INTEGER NOT NULL DEFAULT 0,
+      delivered INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_sub_gate_agent ON subconscious_gate_log(agent_id, ts);
   `);
   // 早期试点库可能已建表但缺列：无损补列
   const insCols = db.prepare('PRAGMA table_info("subconscious_insights")').all().map((c) => c.name);
@@ -341,6 +356,8 @@ export function ensureSubconsciousTables(db) {
   const remCols = db.prepare('PRAGMA table_info("subconscious_reminders")').all().map((c) => c.name);
   if (!remCols.includes('session_id')) db.exec('ALTER TABLE subconscious_reminders ADD COLUMN session_id TEXT;');
   if (!remCols.includes('insight_id')) db.exec('ALTER TABLE subconscious_reminders ADD COLUMN insight_id TEXT;');
+  // 采甲探针：低分段随机留一成照递的提醒打标（12-17 026 定）
+  if (!remCols.includes('is_probe')) db.exec('ALTER TABLE subconscious_reminders ADD COLUMN is_probe INTEGER NOT NULL DEFAULT 0;');
 }
 
 export function ensureV2Governance(db) {

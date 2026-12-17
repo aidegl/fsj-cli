@@ -8,11 +8,12 @@ import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 
-import { initSchema, openMemDb } from '../src/mem/schema.mjs';
+import { initSchema, openMemDb, ensureSubconsciousTables } from '../src/mem/schema.mjs';
 import { computeFieldHealth, recordReminder, recordReminderFeedback } from '../src/mem/governance.mjs';
 import { detectNewTask } from '../src/mem/task-gate.mjs';
 import { applyHook, HOOK_COMMAND, planHook } from '../src/mem/hook-install.mjs';
 import { runGuardSelfTest, classify, readPrivatePhraseFile } from '../src/mem/guard.mjs';
+import { resolveThreshold, deliverReminders } from '../src/mem/reminder.mjs';
 import {
   DEFAULTS,
   DEFAULT_SUB_EXCLUDES,
@@ -213,8 +214,8 @@ test('SUB-2 空库不白送：新库开新活递 0 条、总分 0；有经验后
     // 刚递出、还没回执：仍然不计分
     assert.equal(computeFieldHealth(fx.db).summary.entropy_score, 0);
     assert.equal(computeFieldHealth(fx.db).summary.reminders.pending, 3);
-    // 同一会话 24 小时内不重复递同一条经验
-    const more = ask({ dbPath: fx.dbPath, prompt: '登录页白屏修完以后请帮我整体验收一遍', sessionId: 's1', privatePhrases: [PRIVATE], db: fx.db });
+    // 同一会话 24 小时内不重复递同一条经验（rng 钉死关掉探针，别让随机捞回的视频经验搅了断言）
+    const more = ask({ dbPath: fx.dbPath, prompt: '登录页白屏修完以后请帮我整体验收一遍', sessionId: 's1', privatePhrases: [PRIVATE], db: fx.db, rng: () => 0.99 });
     assert.equal(more.isNew, true);
     assert.equal(more.rows.length, 2, '已递过的 3 条不再递，只剩没递过的 2 条');
   } finally {
@@ -238,13 +239,18 @@ test('SUB-3 反馈闭环：有用 / 无关 / 避开一次返工逐条落库，�
     recordReminderFeedback(fx.db, { id: b.id, feedback: 'useful', note: '方向对' });
     recordReminderFeedback(fx.db, { id: c.id, feedback: 'irrelevant', note: '跟这次的活没关系' });
     const s = computeFieldHealth(fx.db).summary;
-    assert.equal(s.score_model, 'real_reminder_value_v1');
+    assert.equal(s.score_model, 'real_reminder_value_v2');
     assert.equal(s.reminders.delivered, 4);
     assert.equal(s.reminders.judged, 3);
     assert.equal(s.reminders.useful, 2);
     assert.equal(s.reminders.rework_avoided, 1);
     assert.equal(s.reminders.irrelevant, 1);
     assert.equal(s.reminders.pending, 1);
+    // 新口径（026 12-17）：没用上＝无关＋没反馈；用上率＝用上÷递出；旧算法率留两周对照
+    assert.equal(s.reminders.unused, 2);
+    assert.equal(s.reminders.no_feedback, 1);
+    assert.equal(s.reminders.useful_rate, 0.5);
+    assert.equal(s.reminders.old_useful_rate, 0.667);
     assert.ok(s.entropy_score > 0 && s.entropy_score < 50, `实战总分 ${s.entropy_score} 应大于 0 且不高`);
     const row = fx.db.prepare('SELECT feedback, feedback_note FROM subconscious_reminders WHERE id = ?').get(a.id);
     assert.equal(row.feedback, 'rework_avoided');
@@ -830,6 +836,93 @@ test('SUB-17 隐私词配置：样例文件只有结构没有内容；东城填�
     await ollama.close();
     fx.db.close();
     cancelAll(fx);
+    cleanupDir(fx.dir);
+  }
+});
+
+test('SUB-18 提醒命令：列表印真实总数（--limit 只管列多少条）；反馈别名 used/unused 落库成 useful/irrelevant', () => {
+  const fx = makeFixture();
+  try {
+    const mk = (i, taskId) => recordReminder(fx.db, { agentId: '052', taskId, taskText: `任务${i}`, sessionId: 's1', insightId: null, title: `经验${i}`, summary: '摘要', category: 'pitfall' });
+    for (let i = 1; i <= 5; i++) mk(i, `T-real-${i}`);
+    mk(99, 'T-test'); fx.db.prepare('UPDATE subconscious_reminders SET is_test = 1 WHERE task_id = \'T-test\'').run();
+
+    const run = (args) => spawnSync(process.execPath, [FSJ_BIN, 'mem', 'reminder', ...args, '--db', fx.dbPath], { encoding: 'utf8', timeout: 30000 });
+    const all = run(['list']);
+    assert.match(all.stdout, /共 5 条/, '实战总数不含测试件');
+    assert.match(all.stdout, /本次列出 5 条/);
+    const limited = run(['list', '--limit', '2']);
+    assert.match(limited.stdout, /共 5 条（本次列出 2 条/, '总数是表里的真实数，limit 只管列出几条');
+
+    const fb = (id, value) => run(['feedback', '--id', id, '--value', value]);
+    const r1 = fx.db.prepare('SELECT id FROM subconscious_reminders ORDER BY id').all();
+    const a = r1[0].id;
+    const b = r1[1].id;
+    const out1 = fb(a, 'used');
+    assert.equal(out1.status, 0, out1.stdout + out1.stderr);
+    const out2 = fb(b, 'unused');
+    assert.equal(out2.status, 0, out2.stdout + out2.stderr);
+    const stored = fx.db.prepare('SELECT id, feedback FROM subconscious_reminders WHERE id IN (?, ?)').all(a, b);
+    assert.deepEqual(Object.fromEntries(stored.map((x) => [x.id, x.feedback])), { [a]: 'useful', [b]: 'irrelevant' }, '别名 used/unused 落库成全称，库表没改');
+    assert.equal(fb(a, 'great').status, 1, '不认识的值照旧拒绝');
+  } finally {
+    fx.db.close();
+    cleanupDir(fx.dir);
+  }
+});
+
+test('SUB-19 门槛采甲：默认 10 分按人可配；低分段随机留一成标 probe；每次挑选把过门/拦掉数记进 gate_log', () => {
+  const fx = makeFixture();
+  const savedEnv = process.env.FSJ_REMINDER_THRESHOLD;
+  try {
+    ensureSubconsciousTables(fx.db);
+    const ins = (id, title, keywords) => insertInsight(fx.db, { id, title, summary: `${title}的摘要内容`, keywords });
+    // 高分经验：与登录任务强相关（关键词+标题双向命中，分远超 10）
+    ins('INS-hi1', '登录页白屏先查跨域', ['登录页', '白屏']);
+    ins('INS-hi2', '登录页白屏再看接口地址', ['登录页', '白屏']);
+    // 旁题经验：跟登录任务、导出任务都不沾边，两边都过不了 10 分门
+    ins('INS-lo1', '周报模板本周没交', ['周报', '模板']);
+    ins('INS-lo2', '周报数据要脱敏再发', ['周报', '脱敏']);
+
+    // ① 门槛解析：显式 > env > 默认 10
+    delete process.env.FSJ_REMINDER_THRESHOLD;
+    assert.equal(resolveThreshold('052'), 10, '未配置时默认 10 分');
+    assert.equal(resolveThreshold('052', 7), 7, '显式传参优先');
+    process.env.FSJ_REMINDER_THRESHOLD = '0';
+    assert.equal(resolveThreshold('052'), 0, 'env 可配（061 先不按分数挡就用 0）');
+    delete process.env.FSJ_REMINDER_THRESHOLD;
+
+    // ② 高分任务：过门 2 条、拦掉 2 条；种子随机关掉探针（rng 恒不过）时不递低分
+    const d1 = deliverReminders(fx.db, { agentId: '052', sessionId: 's1', task: { taskId: 'T-1', taskText: '帮我修复登录页白屏的问题', matchText: '帮我修复登录页白屏的问题' }, privatePhrases: [PRIVATE], threshold: 10, rng: () => 0.99 });
+    assert.equal(d1.length, 2);
+    assert.ok(d1.every((r) => r.insight_id.startsWith('INS-hi')), '只递过门的');
+    assert.ok(fx.db.prepare('SELECT is_probe FROM subconscious_reminders WHERE id = ?').get(d1[0].id).is_probe === 0, '过门的不是探针');
+    const g1 = fx.db.prepare("SELECT * FROM subconscious_gate_log WHERE task_id = 'T-1'").get();
+    assert.equal(g1.threshold, 10);
+    assert.equal(g1.candidates_passed, 2);
+    assert.equal(g1.candidates_blocked, 2);
+    assert.equal(g1.probes_picked, 0);
+    assert.equal(g1.delivered, 2);
+
+    // ③ 全拦截任务（导出视频 vs 登录/周报经验全不沾）：门拦 4 条；探针全捞回时竞争前 3，全标 probe
+    const d2 = deliverReminders(fx.db, { agentId: '052', sessionId: 's2', task: { taskId: 'T-2', taskText: '导出视频总是卡顿', matchText: '导出视频总是卡顿' }, privatePhrases: [PRIVATE], threshold: 10, rng: () => 0.01 });
+    assert.equal(d2.length, 3, '探针捞回后按前 3 上限递出');
+    assert.ok(fx.db.prepare('SELECT COUNT(*) AS c FROM subconscious_reminders WHERE task_id = \'T-2\' AND is_probe = 1').get().c === 3, '递出的全是探针');
+    const g2 = fx.db.prepare("SELECT * FROM subconscious_gate_log WHERE task_id = 'T-2'").get();
+    assert.equal(g2.candidates_passed, 0);
+    assert.equal(g2.candidates_blocked, 4);
+    assert.equal(g2.probes_picked, 4);
+    assert.equal(g2.delivered, 3);
+
+    // ④ 探针概率关掉（rng 恒不过）时同任务零递出——探针是随机放行，不是必递
+    const d3 = deliverReminders(fx.db, { agentId: '052', sessionId: 's3', task: { taskId: 'T-3', taskText: '导出视频总是卡顿', matchText: '导出视频总是卡顿' }, privatePhrases: [PRIVATE], threshold: 10, rng: () => 0.99 });
+    assert.equal(d3.length, 0, '门拦下的不递（无探针时）');
+    const g3 = fx.db.prepare("SELECT * FROM subconscious_gate_log WHERE task_id = 'T-3'").get();
+    assert.equal(g3.candidates_blocked, 4);
+    assert.equal(g3.delivered, 0);
+  } finally {
+    if (savedEnv === undefined) delete process.env.FSJ_REMINDER_THRESHOLD; else process.env.FSJ_REMINDER_THRESHOLD = savedEnv;
+    fx.db.close();
     cleanupDir(fx.dir);
   }
 });

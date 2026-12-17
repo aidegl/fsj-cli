@@ -363,6 +363,8 @@ export function computeSearchStrategies(db) {
 }
 
 // 真实提醒与反馈统计（仅统计 is_test=0 且带真实 task_id 的实战提醒；测试搜索与测试提醒不计分）
+// 口径（026 12-17 定、01 批）：用上＝feedback ∈ {useful, rework_avoided}；没用上＝irrelevant＋没反馈；用上率＝用上 ÷ 递出。
+// 旧算法率（useful ÷ judged）暂留两个星期做新旧对照，之后删。
 export function computeReminderStats(db, { recentLimit = 30 } = {}) {
   if (!tableExists(db, 'subconscious_reminders')) {
     return {
@@ -374,6 +376,9 @@ export function computeReminderStats(db, { recentLimit = 30 } = {}) {
       pending: 0,
       test_count: 0,
       useful_rate: null,
+      unused: 0,
+      no_feedback: 0,
+      old_useful_rate: null,
       items: [],
     };
   }
@@ -396,7 +401,11 @@ export function computeReminderStats(db, { recentLimit = 30 } = {}) {
   const irrelevant = Number(agg?.irrelevant || 0);
   const pending = Number(agg?.pending || 0);
   const testCount = Number(agg?.test_count || 0);
-  const usefulRate = judged > 0 ? Number((useful / judged).toFixed(3)) : null;
+  // 新口径：没用上 = irrelevant + 没反馈（分母＝递出）
+  const unused = delivered - useful;
+  const usefulRate = delivered > 0 ? Number((useful / delivered).toFixed(3)) : null;
+  // 旧算法率（分母＝有反馈）只留两个星期对照，别再往上盖新指标
+  const oldUsefulRate = judged > 0 ? Number((useful / judged).toFixed(3)) : null;
 
   const items = db.prepare(`
     SELECT id, agent_id, task_id, session_id, task_text, insight_id, source_doc_id, source_path, title, summary, category,
@@ -416,23 +425,20 @@ export function computeReminderStats(db, { recentLimit = 30 } = {}) {
     pending,
     test_count: testCount,
     useful_rate: usefulRate,
+    unused,
+    no_feedback: pending,
+    old_useful_rate: oldUsefulRate,
     items,
   };
 }
 
-// 真实实战总分（0..100）：彻底废除建表白送 35 分与手填因果白送 30 分。
-// 仅按真实任务的提醒有用命中率（最多 60 分）＋ 帮避开返工累计（最多 40 分）计分；无真实反馈即为 0 分。
+// 实战总分（悬浮窗折算分，0..100）：只用「用上率 × 递出条数折算（递满 50 条算满）」。
+// 旧的「帮避开返工」后 40 分项已删——那种反馈 150 条里只有 3 条，恒为 0；原始两数（用上率、递出条数）在 reminders 块里直接看。
 export function computeRealValueScore(reminderStats) {
   const delivered = Number(reminderStats?.delivered || 0);
-  const judged = Number(reminderStats?.judged || 0);
-  const useful = Number(reminderStats?.useful || 0);
-  const reworkAvoided = Number(reminderStats?.rework_avoided || 0);
-  if (delivered <= 0 || judged <= 0 || useful <= 0) return 0;
-
-  const usefulRate = useful / judged;
-  const usefulPart = usefulRate * Math.min(1, useful / 10) * 60;
-  const reworkPart = Math.min(1, reworkAvoided / 5) * (0.5 + 0.5 * usefulRate) * 40;
-  return Math.max(0, Math.min(100, Math.round(usefulPart + reworkPart)));
+  const usefulRate = Number(reminderStats?.useful_rate || 0);
+  if (delivered <= 0 || usefulRate <= 0) return 0;
+  return Math.max(0, Math.min(100, Math.round(usefulRate * Math.min(1, delivered / 50) * 100)));
 }
 
 export function recordReminder(db, {
@@ -448,6 +454,7 @@ export function recordReminder(db, {
   category = 'pitfall',
   matchScore = 0,
   isTest = false,
+  isProbe = false,
 }) {
   ensureSubconsciousTables(db);
   if (!taskId || !String(taskId).trim()) throw new Error('task_id 不能为空');
@@ -460,8 +467,8 @@ export function recordReminder(db, {
   const cleanScore = Number(matchScore || 0);
   db.prepare(`
     INSERT INTO subconscious_reminders
-      (id, agent_id, task_id, session_id, task_text, insight_id, source_doc_id, source_path, title, summary, category, match_score, delivered_at, is_test)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (id, agent_id, task_id, session_id, task_text, insight_id, source_doc_id, source_path, title, summary, category, match_score, delivered_at, is_test, is_probe)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     String(agentId || 'unknown'),
@@ -476,7 +483,8 @@ export function recordReminder(db, {
     cleanCat,
     cleanScore,
     ts,
-    isTest ? 1 : 0
+    isTest ? 1 : 0,
+    isProbe ? 1 : 0
   );
   return {
     id,
@@ -550,6 +558,19 @@ export function listReminders(db, { taskId = null, feedback = null, includeTest 
     LIMIT ?
   `;
   return db.prepare(sql).all(...params);
+}
+
+// 列表的真实总数（与 listReminders 同一套过滤条件，不含 limit）——cli 印「共 N 条」用
+export function countReminders(db, { taskId = null, feedback = null, includeTest = false } = {}) {
+  if (!tableExists(db, 'subconscious_reminders')) return 0;
+  const where = [];
+  const params = [];
+  if (!includeTest) where.push('is_test = 0');
+  if (taskId) { where.push('task_id = ?'); params.push(taskId); }
+  if (feedback === 'pending') where.push('feedback IS NULL');
+  else if (feedback) { where.push('feedback = ?'); params.push(feedback); }
+  const sql = `SELECT COUNT(*) AS c FROM subconscious_reminders ${where.length ? 'WHERE ' + where.join(' AND ') : ''}`;
+  return Number(db.prepare(sql).get(...params)?.c || 0);
 }
 
 export function computeFieldHealth(db, { readOnly = false } = {}) {
@@ -774,7 +795,7 @@ export function computeFieldHealth(db, { readOnly = false } = {}) {
       schema_norm_rate: schemaNormRate,
       schema_norm_pct: Math.round(schemaNormRate * 100),
       entropy_score: entropyScore,
-      score_model: 'real_reminder_value_v1',
+      score_model: 'real_reminder_value_v2',
       entropy_pruned_ratio: nonL1Count > 0 ? Number((depCount / nonL1Count).toFixed(3)) : 0,
       search_strategies: strategies,
       reminders: {
@@ -786,6 +807,9 @@ export function computeFieldHealth(db, { readOnly = false } = {}) {
         pending: reminderStats.pending,
         test_count: reminderStats.test_count,
         useful_rate: reminderStats.useful_rate,
+        unused: reminderStats.unused,
+        no_feedback: reminderStats.no_feedback,
+        old_useful_rate: reminderStats.old_useful_rate,
       },
       subconscious: {
         insights_active: insightsCount,

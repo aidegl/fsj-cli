@@ -1659,7 +1659,7 @@ function Render-EvoOverview($ov) {
     $RemBarSub.Text = "尚未在真活中递过提醒"
   } elseif ($null -ne $rm.useful_rate) {
     $uPct = [int][Math]::Round([double]$rm.useful_rate * 100)
-    $RemBarSub.Text = "有用率 $uPct%" + $(if ($rmPending -gt 0) { " · $rmPending 待反馈" } else { "" })
+    $RemBarSub.Text = "用上率 $uPct%" + $(if ($rmPending -gt 0) { " · $rmPending 待反馈" } else { "" })
   } else {
     $RemBarSub.Text = "$rmPending 条待反馈"
   }
