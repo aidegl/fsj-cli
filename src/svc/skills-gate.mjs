@@ -65,7 +65,7 @@ async function patrol() {
     // 只在违规集合变化时报警一次，不重复刷屏
     log(`ALERT 越权技能 ${res.violation_count} 个：${fp}`);
     for (const v of res.violations) log(`ALERT ${v.scope_label} | ${v.name} | ${v.path}（${v.kind === 'symlink' ? '软链接' : '目录'}）`);
-    log('ALERT 处理：非全机/全员通用技能一律挪回个人据点；确需入白名单须经东城或 01 审批并登记。');
+    log('ALERT 处理：047/052/01 有权挪——整体挪进 D:/Item/fsj-quarantine/（不删），挪完跑 fsj check skills、回读 skills-gate-state.json、记一行、报 01；非全机/全员通用技能挪回个人据点；确需入白名单须经东城或 01 审批登记。chatcut- 前缀先看 ChatCut agent.log 修改时间，十分钟内有活动先报 01 再动。');
   }
   lastViolationFingerprint = fp;
 }
