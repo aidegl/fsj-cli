@@ -59,6 +59,7 @@ function printUsage() {
     '  fsj svc restart <name>            重启指定服务',
     '  fsj svc logs <name> [--lines 20]  查看服务最近 N 行日志',
     '  fsj svc watchdog [--dry-run]      执行一次统一自愈巡检（锁文件防双开）',
+  '  fsj svc skills-gate               技能白名单守护巡检常驻（一般由 fsj svc start skills-gate 拉起）',
     '  fsj svc api start|run|stop        管理本机 127.0.0.1:8799 状态接口',
     '  fsj svc ui start|stop             启动/关闭桌面极轻悬浮红绿灯小条',
     '  (均支持 --json 与 --config <services.json>)',
@@ -136,6 +137,12 @@ export async function run(rawArgs, { json = false } = {}) {
       return `【fsj svc watchdog】巡检完成（${r.ts}）\n` +
         r.actions.map((a) => `- ${a.id}: ${a.action} (${a.state})`).join('\n');
     });
+    return;
+  }
+
+  if (sub === 'skills-gate') {
+    // 台账㊰：技能白名单守护巡检常驻（登记 services.json 由 fsj svc start 拉起）
+    await import('./skills-gate.mjs');
     return;
   }
 

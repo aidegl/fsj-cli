@@ -176,19 +176,10 @@
       "optional": true,
       "sub": {
         "dbPath": "D:/Item/fsj4/agents/108/061·linghushuang/workspace/memory/memory.db",
-        "exclude": [
-          "shots",
-          "public",
-          "renders",
-          ".state",
-          "mj-characters",
-          "portraits",
-          "hud-v3-avatars",
-          "xiuxian-shouhuling"
-        ],
+        "exclude": ["portraits", ".state"],
         "debounceMs": 45000
       },
-      "description": "061 正式试点的本机潜意识后台：只读工作区文档提炼经验，开新活时递 ≤3 条提醒；本机模型用完即卸显存；按需启停，未启亮灰灯不报红"
+      "description": "061 正式试点的本机潜意识后台：只读工作区文档提炼经验，开新活时递 ≤3 条提醒；本机模型用完即卸显存；按需启停，未启亮灰灯不报红。exclude 12-15 更新：061 据点已瘦身归档（mj-characters/xiuxian-shouhuling/hud-v3-avatars 等全入 workspace/archive，由 DEFAULT_SUB_EXCLUDES 的 archive 整体排除），新活档 xianxia-cast 为 md 活档不排除；portraits（一级图片目录）与 tools/web-midjourney/.state 保留"
     },
     {
       "id": "assets-server",
@@ -208,6 +199,27 @@
       "cwd": "D:/Item/fsj-cli",
       "autoRestart": true,
       "description": "公开图床只读文件服务（东城 12-14 亲批对外）：D:/Item/assets 仓库经 :8791 对外，Mac 隧道门牌 img.100000whys.cn 转发至此；机密文件勿入仓"
+    },
+    {
+      "id": "skills-gate",
+      "label": "技能白名单守护巡检",
+      "shortLabel": "SKL",
+      "kind": "process_service",
+      "port": null,
+      "processName": "node.exe",
+      "cmdMatch": "svc skills-gate",
+      "logFile": "C:/temp/fsj-logs/svc/skills-gate.log",
+      "startCmd": "C:/Program Files/nodejs/node.exe",
+      "startArgs": [
+        "D:/Item/fsj-cli/bin/fsj.mjs",
+        "svc",
+        "skills-gate"
+      ],
+      "cwd": "D:/Item/fsj-cli",
+      "autoRestart": true,
+      "optional": true,
+      "respawnWatchMs": 5000,
+      "description": "技能白名单守护巡检（台账㊰，01 派 12-17）：每 10 分钟扫用户全局/组织级/额外落点（含 .agents\\skills）三类技能目录，白名单外技能（含 chatcut- 前缀）报警入 skills-gate.log 与 skills-gate-state.json——ChatCut 12-17 装 26 技能挡全队一小时之防复发。状态文件即巡检详情，悬浮窗探活显示"
     }
   ],
   "memAgents": [
