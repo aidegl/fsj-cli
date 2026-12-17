@@ -8,7 +8,7 @@ import { resolve } from 'node:path';
 import { checkSkills } from '../doc/skills-check.mjs';
 
 const INTERVAL_MS = Number(process.env.SKILLS_GATE_INTERVAL_MS || 10 * 60 * 1000);
-const RUNTIME_DIR = process.env.FSJ_SVC_RUNTIME_DIR || 'C:/temp/fsj-logs/svc';
+const RUNTIME_DIR = process.env.FSJ_SVC_RUNTIME_DIR || 'D:/Item/fsj-run/svc';
 const STATE_PATH = resolve(RUNTIME_DIR, 'skills-gate-state.json');
 const LOG_PATH = resolve(RUNTIME_DIR, 'skills-gate.log');
 const HEARTBEAT_PATH = resolve(RUNTIME_DIR, 'skills-gate.heartbeat');
