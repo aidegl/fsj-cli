@@ -59,10 +59,12 @@ function notFound(res, urlPath) {
 // ===== 社区附件库公开端点（052 12-18）：GET /f/{rowid} =====
 // 查社区库 attachments 表（只读连），visibility=public 的件才回文件流；team 或不存在一律 404 不区分（防探测）。
 // 库只读用 readOnly 不用 immutable：正式库带 WAL，immutable 会漏读未 checkpoint 的新行。
-// 库路径 DAC_DB_PATH、对象目录 DAC_ASSETS_OBJECTS_DIR（与 8790 侧同名变量，默认 D:/Item/assets/objects），都可环境变量覆盖。
-// rowid 先过 UUID 正则再拼路径，防路径逃逸；公开件 rowid 寻址内容不可变，缓存头可长。
+// 库路径 DAC_DB_PATH、对象目录 DAC_ASSETS_OBJECTS_DIR（与 8790 侧同名变量，默认 D:/Item/assets-objects——
+//   与静态根 D:/Item/assets 平级独立，objects 不进静态根，01 补审 12-18），都可环境变量覆盖。
+// rowid 先过 UUID 正则再拼路径，防路径逃逸；公开件 rowid 寻址内容不可变，缓存头可长
+//   （注意不可撤回：一旦被取过，客户端/CDN 可能按一年缓存留存——公开件按「上传即永久公开」纪律管理，要撤只能换 rowid）。
 const DAC_DB_PATH = process.env.DAC_DB_PATH || 'D:/Item/dongcheng-ai-community/data/dac.db';
-const DAC_OBJECTS_DIR = path.resolve(process.env.DAC_ASSETS_OBJECTS_DIR || 'D:/Item/assets/objects');
+const DAC_OBJECTS_DIR = path.resolve(process.env.DAC_ASSETS_OBJECTS_DIR || 'D:/Item/assets-objects');
 const ATTACH_ROWID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 let dacDb = null; // 惰性只读连：纯静态用法不碰库；打开失败下次请求重试
 
@@ -80,6 +82,9 @@ async function servePublicAttachment(rowid, req, res) {
       'content-type': row.mime || 'application/octet-stream',
       'content-length': stat.size,
       'cache-control': 'public, max-age=31536000, immutable',
+      'x-content-type-options': 'nosniff',
+      // /f/ 只回纯文件不回页面：CSP 收死脚本执行面（01 补审 12-18）
+      'content-security-policy': "default-src 'none'; sandbox",
       'access-control-allow-origin': '*',
     });
     if (req.method === 'HEAD') { res.end(); return; }
@@ -100,8 +105,11 @@ const server = createServer(async (req, res) => {
     if (fMatch) { await servePublicAttachment(fMatch[1], req, res); return; }
     const abs = path.resolve(ROOT, rel);
     if (abs !== ROOT && !abs.startsWith(ROOT + path.sep)) { notFound(res, urlPath); return; }
-    // 附件 objects 目录不进静态服务：可见性只认 /f/ 这道门，防 team 件被目录直出或列目录枚举
-    if (abs === DAC_OBJECTS_DIR || abs.startsWith(DAC_OBJECTS_DIR + path.sep)) { notFound(res, urlPath); return; }
+    // 附件 objects 目录不进静态服务：可见性只认 /f/ 这道门，防 team 件被目录直出或列目录枚举。
+    //   两边都转小写再比——Windows 文件系统大小写不敏感，/Objects/ 换大小写就是绕过（01 补审 12-18）。
+    const absLc = abs.toLowerCase();
+    const objDirLc = DAC_OBJECTS_DIR.toLowerCase();
+    if (absLc === objDirLc || absLc.startsWith(objDirLc + path.sep)) { notFound(res, urlPath); return; }
     let stat;
     try { stat = await fs.stat(abs); } catch { notFound(res, urlPath); return; }
     if (stat.isDirectory()) {
@@ -115,6 +123,7 @@ const server = createServer(async (req, res) => {
       'content-type': MIME[ext] || 'application/octet-stream',
       'content-length': stat.size,
       'cache-control': 'public, max-age=3600',
+      'x-content-type-options': 'nosniff',
       'access-control-allow-origin': '*',
     });
     if (req.method === 'HEAD') { res.end(); return; }
