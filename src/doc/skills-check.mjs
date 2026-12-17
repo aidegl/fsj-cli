@@ -24,6 +24,11 @@ export function loadAllowlist(allowlistPath = null) {
     user_global_allowed: Array.isArray(raw.user_global_allowed) ? raw.user_global_allowed.map(String) : [],
     org_fsj4_dir: raw.org_fsj4_dir || '',
     org_fsj4_allowed: Array.isArray(raw.org_fsj4_allowed) ? raw.org_fsj4_allowed.map(String) : [],
+    // 用户全局的其他技能落点（~/.agents/skills、~/.hermes/skills 等）：ChatCut 一类工具会往这里装技能。
+    // 白名单里配几组就盯几组，每组各有自己的放行名单；没配就一组也不查
+    user_extra_dirs: Array.isArray(raw.user_extra_dirs) ? raw.user_extra_dirs
+      .filter((x) => x && typeof x === 'object' && typeof x.dir === 'string' && x.dir)
+      .map((x) => ({ dir: x.dir, label: typeof x.label === 'string' ? x.label : '', allowed: Array.isArray(x.allowed) ? x.allowed.map(String) : [] })) : [],
   };
 }
 
@@ -76,7 +81,7 @@ function scanSkillDir(dirPath, allowedList, scope, scopeLabel) {
   };
 }
 
-export function checkSkills({ allowlistPath = null, userGlobalDir = null, orgFsj4Dir = null } = {}) {
+export function checkSkills({ allowlistPath = null, userGlobalDir = null, orgFsj4Dir = null, extraDirs = null } = {}) {
   const cfg = loadAllowlist(allowlistPath);
   const userDir = userGlobalDir || cfg.user_global_dir;
   const orgDir = orgFsj4Dir || cfg.org_fsj4_dir;
@@ -85,6 +90,8 @@ export function checkSkills({ allowlistPath = null, userGlobalDir = null, orgFsj
     scanSkillDir(userDir, cfg.user_global_allowed, 'user_global', '用户全局技能目录'),
     scanSkillDir(orgDir, cfg.org_fsj4_allowed, 'org_fsj4', '组织级技能目录'),
   ];
+  // 12-17 ChatCut 事故：同一批技能 12-12 就装进了 ~/.agents/skills，门没盯这个目录所以一直没报
+  for (const x of extraDirs || cfg.user_extra_dirs) scopes.push(scanSkillDir(x.dir, x.allowed, 'user_extra', x.label || '用户全局技能目录（其他落点）'));
   const violations = scopes.flatMap((s) => s.violations);
 
   return {
@@ -120,6 +127,7 @@ export async function run(argv = [], { json = false } = {}) {
   let allowlistPath = null;
   let userGlobalDir = null;
   let orgFsj4Dir = null;
+  const extraDirs = []; // 探针用：--extra-dir 指几个目录就只盯这几个（放行名单为空）
   let wantJson = json;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -127,13 +135,14 @@ export async function run(argv = [], { json = false } = {}) {
     else if (a === '--allowlist' && argv[i + 1]) allowlistPath = argv[++i];
     else if (a === '--user-dir' && argv[i + 1]) userGlobalDir = argv[++i];
     else if (a === '--org-dir' && argv[i + 1]) orgFsj4Dir = argv[++i];
+    else if (a === '--extra-dir' && argv[i + 1]) extraDirs.push({ dir: argv[++i], allowed: [] });
     else if (a === '-h' || a === '--help') {
-      console.log('用法：fsj check skills [--allowlist <白名单.json>] [--user-dir <目录>] [--org-dir <目录>] [--json]');
+      console.log('用法：fsj check skills [--allowlist <白名单.json>] [--user-dir <目录>] [--org-dir <目录>] [--extra-dir <目录>]... [--json]');
       return 0;
     }
   }
   try {
-    const res = checkSkills({ allowlistPath, userGlobalDir, orgFsj4Dir });
+    const res = checkSkills({ allowlistPath, userGlobalDir, orgFsj4Dir, extraDirs: extraDirs.length ? extraDirs : null });
     if (wantJson) console.log(JSON.stringify(res, null, 2));
     else console.log(formatSkillsReport(res));
     return res.ok ? 0 : 1;
