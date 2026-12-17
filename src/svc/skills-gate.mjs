@@ -14,7 +14,15 @@ const LOG_PATH = resolve(RUNTIME_DIR, 'skills-gate.log');
 const HEARTBEAT_PATH = resolve(RUNTIME_DIR, 'skills-gate.heartbeat');
 
 function nowIso8() {
-  return new Date().toISOString().replace('T', ' ').slice(0, 19);
+  // 12-18 01 验收修正：统一为「带时区偏移的本地时间」（YYYY-MM-DD HH:mm:ss+08:00），
+  // 与 fsj svc 其余日志同口径；此前写 UTC 无时区，读者会把下午四点看成夜里零点。
+  const d = new Date();
+  const off = -d.getTimezoneOffset();
+  const sign = off >= 0 ? '+' : '-';
+  const pad = (n) => String(Math.abs(n)).padStart(2, '0');
+  const hh = pad(Math.floor(Math.abs(off) / 60));
+  const mm = pad(Math.abs(off) % 60);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}${sign}${hh}:${mm}`;
 }
 
 function writeState(state) {

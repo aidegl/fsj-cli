@@ -222,7 +222,7 @@
       "autoRestart": true,
       "optional": true,
       "respawnWatchMs": 5000,
-      "description": "技能白名单守护巡检（台账㊰，01 派 12-17）：每 10 分钟扫用户全局/组织级/额外落点（含 .agents\\skills）三类技能目录，白名单外技能（含 chatcut- 前缀）报警入 skills-gate.log 与 skills-gate-state.json——ChatCut 12-17 装 26 技能挡全队一小时之防复发。状态文件即巡检详情，悬浮窗探活显示"
+      "description": "技能白名单守护巡检（台账㊰，01 派 12-17）：每 10 分钟扫白名单登记的全部技能落点（用户全局/组织级/.agents/.hermes 等 user_extra_dirs 各组，实际组数以 global-skills-allowlist.json 为准），白名单外技能（含 chatcut- 前缀）报警入 skills-gate.log 与 skills-gate-state.json——ChatCut 12-17 装 26 技能挡全队一小时之防复发。状态文件即巡检详情，悬浮窗探活显示"
     }
   ],
   "memAgents": [
