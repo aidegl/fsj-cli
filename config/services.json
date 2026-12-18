@@ -179,10 +179,7 @@
         "exclude": ["portraits", ".state"],
         "debounceMs": 45000
       },
-      "env": {
-        "FSJ_REMINDER_THRESHOLD": "0"
-      },
-      "description": "061 正式试点的本机潜意识后台：只读工作区文档提炼经验，开新活时递 ≤3 条提醒；本机模型用完即卸显存；按需启停，未启亮灰灯不报红。exclude 12-15 更新：061 据点已瘦身归档（mj-characters/xiuxian-shouhuling/hud-v3-avatars 等全入 workspace/archive，由 DEFAULT_SUB_EXCLUDES 的 archive 整体排除），新活档 xianxia-cast 为 md 活档不排除；portraits（一级图片目录）与 tools/web-midjourney/.state 保留。env 12-18 加：FSJ_REMINDER_THRESHOLD=0（01 定她先不按分数挡，8885269 起 026 口径）"
+      "description": "061 正式试点的本机潜意识后台：只读工作区文档提炼经验，开新活时递 ≤3 条提醒；本机模型用完即卸显存；按需启停，未启亮灰灯不报红。exclude 12-15 更新：061 据点已瘦身归档（mj-characters/xiuxian-shouhuling/hud-v3-avatars 等全入 workspace/archive，由 DEFAULT_SUB_EXCLUDES 的 archive 整体排除），新活档 xianxia-cast 为 md 活档不排除；portraits（一级图片目录）与 tools/web-midjourney/.state 保留。【12-18 更正：01 定 061 提醒门槛先不挡（应按 0 分），但该阈值是在递出提醒的钩子进程里读环境变量，守护不传本台账的 env 字段——所以不能配在这里；此前写过一条 env 已删除（无效配置）。061 的阈值 0 目前尚未落地，候令后改代码让阈值读台账，或在 061 据点钩子里带环境变量】"
     },
     {
       "id": "assets-server",
