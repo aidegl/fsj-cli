@@ -22,7 +22,7 @@ export const TIMEOUT_EXIT_CODE = 124;
 function getRuntimeDir() {
   return process.env.FSJ_A2A_RUNTIME_DIR || (
     process.platform === 'win32'
-      ? 'C:/temp/fsj-logs/a2a-bridge'
+      ? 'D:/Item/fsj-run/a2a-bridge'
       : resolve(homedir(), '.fsj/a2a-bridge')
   );
 }
