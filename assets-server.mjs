@@ -68,18 +68,30 @@ const DAC_OBJECTS_DIR = path.resolve(process.env.DAC_ASSETS_OBJECTS_DIR || 'D:/I
 const ATTACH_ROWID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 let dacDb = null; // 惰性只读连：纯静态用法不碰库；打开失败下次请求重试
 
-async function servePublicAttachment(rowid, req, res) {
-  const miss = () => notFound(res, `/f/${rowid}`);
+async function servePublicAttachment(rowidParam, req, res) {
+  const miss = () => notFound(res, `/f/${rowidParam}`);
   try {
+    // 变体档（东城 12-20 令「上传的图片加载太慢」）：/f/{rowid}-300／-1440 出轻量 webp 派生档，
+    //   可见性门与正身完全同路（同一行、同样 active+public 才放行）；派生档缺失回退正身原图（渐进增强）。
+    const VM = /^(.+)-(\d{3,4})$/.exec(rowidParam);
+    const variant = VM && ['300', '1440'].includes(VM[2]) ? `-${VM[2]}` : '';
+    const rowid = variant ? VM[1] : rowidParam;
     if (!ATTACH_ROWID_RE.test(rowid)) return miss();
     if (!dacDb) dacDb = new DatabaseSync(DAC_DB_PATH, { readOnly: true });
     const row = dacDb.prepare("SELECT rowid, mime, size_bytes FROM attachments WHERE rowid = ? AND status = 'active' AND visibility = 'public'").get(rowid);
     if (!row) return miss();
-    const objPath = path.join(DAC_OBJECTS_DIR, rowid.slice(0, 2), rowid);
+    const dir = path.join(DAC_OBJECTS_DIR, rowid.slice(0, 2));
+    let objPath = path.join(dir, rowid);
+    let mime = row.mime || 'application/octet-stream';
+    if (variant) {
+      const vPath = path.join(dir, `${rowid}${variant}.webp`);
+      try { await fs.stat(vPath); objPath = vPath; mime = 'image/webp'; }
+      catch { /* 派生档还没生成：回退正身原图 */ }
+    }
     let stat;
     try { stat = await fs.stat(objPath); } catch { return miss(); }
     res.writeHead(200, {
-      'content-type': row.mime || 'application/octet-stream',
+      'content-type': mime,
       'content-length': stat.size,
       'cache-control': 'public, max-age=31536000, immutable',
       'x-content-type-options': 'nosniff',
@@ -100,8 +112,11 @@ const server = createServer(async (req, res) => {
   try {
     const urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
     const rel = path.normalize(urlPath).replace(/^([/\\])+/, '');
-    // 社区附件公开端点先于静态逻辑（/f/ 不在静态根里，走库判可见性这道门）
-    const fMatch = urlPath.match(/^\/f\/([^/]+)$/i);
+    // 社区附件公开端点先于静态逻辑（/f/ 不在静态根里，走库判可见性这道门）。
+    //   12-22 放宽支持带扩展名的 URL（/f/{rowid}-300.webp）：CF 按 URL 后缀判缓存，无扩展名一律 DYNAMIC
+    //   不缓存、每张图都跨海回源家宽（东城报「开 VPN 加载慢」诊断出的主因之一）；扩展名仅帮 CDN 判缓存，
+    //   内容类型仍以库内 mime 为准。
+    const fMatch = urlPath.match(/^\/f\/([^/]+?)(?:\.(?:webp|png|jpe?g|gif|mp4|mp3|wav|ogg|webm))?$/i);
     if (fMatch) { await servePublicAttachment(fMatch[1], req, res); return; }
     const abs = path.resolve(ROOT, rel);
     if (abs !== ROOT && !abs.startsWith(ROOT + path.sep)) { notFound(res, urlPath); return; }
