@@ -90,15 +90,54 @@ async function servePublicAttachment(rowidParam, req, res) {
     }
     let stat;
     try { stat = await fs.stat(objPath); } catch { return miss(); }
-    res.writeHead(200, {
+    // 区间请求（043 三页 T8 问题二 12-24：<video> 拖进度条/长视频边下边播必须 206，整段 200 会逼浏览器全量缓冲）。
+    // 只认 bytes 单区间（多区间取首段，流媒体场景够用）；语法不合法或越界回 416 带 bytes */总长。
+    const rangeHeader = req.headers.range;
+    let slice = null; // {start, end} 闭区间
+    if (rangeHeader) {
+      const m = /^bytes=(\d*)-(\d*)$/i.exec(String(rangeHeader).trim());
+      if (!m || (m[1] === '' && m[2] === '')) {
+        res.writeHead(416, { 'content-range': `bytes */${stat.size}`, 'accept-ranges': 'bytes' });
+        res.end();
+        return;
+      }
+      let start, end;
+      if (m[1] === '') { // bytes=-M：末尾 M 字节
+        const n = Math.min(Number(m[2]), stat.size);
+        start = stat.size - n; end = stat.size - 1;
+      } else {
+        start = Number(m[1]);
+        end = m[2] === '' ? stat.size - 1 : Math.min(Number(m[2]), stat.size - 1);
+      }
+      if (stat.size === 0 || start > end || start >= stat.size) {
+        res.writeHead(416, { 'content-range': `bytes */${stat.size}`, 'accept-ranges': 'bytes' });
+        res.end();
+        return;
+      }
+      slice = { start, end };
+    }
+    const baseHeaders = {
       'content-type': mime,
-      'content-length': stat.size,
       'cache-control': 'public, max-age=31536000, immutable',
       'x-content-type-options': 'nosniff',
       // /f/ 只回纯文件不回页面：CSP 收死脚本执行面（01 补审 12-18）
       'content-security-policy': "default-src 'none'; sandbox",
       'access-control-allow-origin': '*',
-    });
+      'accept-ranges': 'bytes',
+    };
+    if (slice) {
+      res.writeHead(206, {
+        ...baseHeaders,
+        'content-range': `bytes ${slice.start}-${slice.end}/${stat.size}`,
+        'content-length': slice.end - slice.start + 1,
+      });
+      if (req.method === 'HEAD') { res.end(); return; }
+      const stream = createReadStream(objPath, { start: slice.start, end: slice.end });
+      stream.pipe(res);
+      stream.on('error', () => res.destroy());
+      return;
+    }
+    res.writeHead(200, { ...baseHeaders, 'content-length': stat.size });
     if (req.method === 'HEAD') { res.end(); return; }
     const stream = createReadStream(objPath);
     stream.pipe(res);
