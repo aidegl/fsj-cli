@@ -850,9 +850,9 @@ test('SUB-18 提醒命令：列表印真实总数（--limit 只管列多少条�
     const run = (args) => spawnSync(process.execPath, [FSJ_BIN, 'mem', 'reminder', ...args, '--db', fx.dbPath], { encoding: 'utf8', timeout: 30000 });
     const all = run(['list']);
     assert.match(all.stdout, /共 5 条/, '实战总数不含测试件');
-    assert.match(all.stdout, /本次列出 5 条/);
+    assert.match(all.stdout, /只列出最近 5 条/);   // 12-24 文案改：说清列的是「最近的」
     const limited = run(['list', '--limit', '2']);
-    assert.match(limited.stdout, /共 5 条（本次列出 2 条/, '总数是表里的真实数，limit 只管列出几条');
+    assert.match(limited.stdout, /共 5 条（从新到旧，只列出最近 2 条/, '总数是表里的真实数，limit 只管列出几条');
 
     const fb = (id, value) => run(['feedback', '--id', id, '--value', value]);
     const r1 = fx.db.prepare('SELECT id FROM subconscious_reminders ORDER BY id').all();

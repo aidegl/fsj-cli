@@ -120,7 +120,8 @@ function printUsage() {
     '  fsj mem search    <query> --db <path> [--table <t>] [--field <f>] [--limit N] [--session <sid>] [--outcome pass|revise|fail]',
     '  fsj mem schema    inspect | health | create-table | add-field | promote | deprecate | migrations --db <path>',
     '  fsj mem causal      add | update | list --db <path>',
-    '  fsj mem reminder    list | feedback --db <path>',
+    '  fsj mem backup     [--db <path>] [--out-dir <dir>] [--agent <id>] [--keep N]   （记忆库一致性备份，只读源库；默认放 D:/Item/fsj-run/backup/memory，每人留最近 7 份）',
+    '  fsj mem reminder    list [--limit N] | feedback --id <REM-xxx> --value used|unused [--note "…"]   （list 默认只列最近 30 条）',
     '  fsj mem sub        status | digest | ask | guard-test | run --db <path> [--svc <服务id>] [--runtime-dir <dir>]（本机潜意识后台）',
     '  fsj mem sub hook   [--cwd <据点目录>] [--dry-run] [--uninstall]（把「开新活时递提醒」的会话钩子装进该据点，重复跑不会装两份）',
     '  fsj mem reconcile   --db <path> [--diff] [--fix] [--snapshot <file.jsonl>]',
@@ -417,6 +418,23 @@ export async function run(rawArgs, { json = false } = {}) {
     }
   }
 
+  if (sub === 'backup') {
+    // 记忆库备份（052 12-24）：一致性快照到备份目录，按人保留最近 N 份。源库只读，不写一个字节。
+    //   默认备当前目录找到的库（--db 可指别处）；归属读库里的登记（--agent 可覆盖）。
+    const { backupMemDb, DEFAULT_BACKUP_DIR, DEFAULT_KEEP } = await import('./backup.mjs');
+    const res = backupMemDb({
+      dbPath: needDb(flags),
+      backupDir: flags['out-dir'] ? resolve(String(flags['out-dir'])) : DEFAULT_BACKUP_DIR,
+      agentId: flags.agent ? String(flags.agent) : null,
+      keep: flags.keep !== undefined ? flags.keep : DEFAULT_KEEP,
+    });
+    emit(res, (r) =>
+      `【mem backup】✓ ${r.agentId} 的记忆库已备份\n` +
+      `  备份文件：${r.file}（${(r.sizeBytes / 1024).toFixed(0)} KB，完整性检查通过）\n` +
+      `  现保留 ${r.kept} 份${r.removed.length ? `，清掉旧的 ${r.removed.length} 份` : ''}`);
+    return;
+  }
+
   if (sub === 'reminder') {
     const action = restPos[0] || 'list';
     const dbPath = needDb(flags);
@@ -432,7 +450,7 @@ export async function run(rawArgs, { json = false } = {}) {
         const total = countReminders(db, filters);
         const rows = listReminders(db, { ...filters, limit: flags.limit ? Number(flags.limit) : 30 });
         emit({ count: total, shown: rows.length, items: rows }, (r) =>
-          `【mem reminder list】共 ${r.count} 条（本次列出 ${r.shown} 条，--limit 可调）\n` +
+          `【mem reminder list】共 ${r.count} 条（从新到旧，只列出最近 ${r.shown} 条；要更多用 --limit N）\n` +
           r.items.map((x) => `- ${x.id} [${x.feedback || '待反馈'}] (${x.delivered_at.slice(0, 16).replace('T', ' ')}) ${x.title} — ${x.summary.slice(0, 60)}`).join('\n')
         );
         return;
