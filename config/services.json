@@ -220,6 +220,16 @@
       "optional": true,
       "respawnWatchMs": 5000,
       "description": "技能白名单守护巡检（台账㊰，01 派 12-17）：每 10 分钟扫白名单登记的全部技能落点（用户全局/组织级/.agents/.hermes 等 user_extra_dirs 各组，实际组数以 global-skills-allowlist.json 为准），白名单外技能（含 chatcut- 前缀）报警入 skills-gate.log 与 skills-gate-state.json——ChatCut 12-17 装 26 技能挡全队一小时之防复发。状态文件即巡检详情，悬浮窗探活显示"
+    },
+    {
+      "id": "dac-pg",
+      "label": "社区站数据库",
+      "shortLabel": "PG",
+      "kind": "tcp_service",
+      "host": "192.168.3.16",
+      "port": 5432,
+      "autoRestart": false,
+      "description": "社区站 PostgreSQL 18.7，跑在 Mac（192.168.3.16）的 Docker 容器 dac-pg 里，数据在宿主卷 ~/dac-pg/data，自愈由 Docker 的 restart unless-stopped 承担。守护只验活：不通就亮红灯报警，不负责启停（启停在 Mac 上做）。真正的缺口是 Docker Desktop 本身退出——它退了这里会红（046 12-25 报）"
     }
   ],
   "memAgents": [

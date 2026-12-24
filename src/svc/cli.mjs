@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import {
   FSJ_CLI_ROOT,
+  batchInspectWindowsPids,
   getAllStatus,
   isPidAlive,
   loadServicesConfig,
@@ -183,13 +184,37 @@ export async function run(rawArgs, { json = false } = {}) {
     }
 
     if (target === 'stop') {
+      // 先认进程号文件；文件没了或里面那个进程不在了（运行目录迁过、面板是别的班次手工起的），按端口找监听进程。
+      // 停完复查端口——没停掉就如实说。12-25 实测过假成功：老面板进程还在跑，这里却报「已停止 (PID=-)」。
       let pid = null;
-      try { pid = Number(readFileSync(pidFile, 'utf8').trim()); } catch {}
-      if (pid && isPidAlive(pid)) {
-        try { process.kill(pid, 'SIGTERM'); } catch {}
+      try { pid = Number(readFileSync(pidFile, 'utf8').trim()); } catch { pid = null; }
+      if (!pid || !isPidAlive(pid)) {
+        const meta = await batchInspectWindowsPids({ ports: [port] });
+        pid = Number(meta.byPort?.[String(port)]) || null;
+      }
+      if (!pid) {
+        try { unlinkSync(pidFile); } catch {}
+        if (await tcpProbe(port)) {
+          emit({ ok: false, port }, (o) => `【fsj svc api】✘ 端口 ${o.port} 上有东西在应答，但查不到它的进程号——没停，请按端口手动查`);
+          process.exitCode = 1;
+          return;
+        }
+        emit({ ok: true, stopped_pid: null, already_stopped: true }, () => '【fsj svc api】本来就没在运行，不用停');
+        return;
+      }
+      try { process.kill(pid, 'SIGTERM'); } catch {}
+      let gone = false;
+      for (let i = 0; i < 20 && !gone; i++) {
+        await new Promise((r) => setTimeout(r, 150));
+        gone = !(await tcpProbe(port));
       }
       try { unlinkSync(pidFile); } catch {}
-      emit({ ok: true, stopped_pid: pid || null }, (o) => `【fsj svc api】✓ 已停止 (PID=${o.stopped_pid || '-'})`);
+      if (!gone) {
+        emit({ ok: false, stopped_pid: pid, port }, (o) => `【fsj svc api】✘ 已向进程 ${o.stopped_pid} 发停止信号，但端口 ${o.port} 还在应答——没停掉`);
+        process.exitCode = 1;
+        return;
+      }
+      emit({ ok: true, stopped_pid: pid }, (o) => `【fsj svc api】✓ 已停止 (PID=${o.stopped_pid})`);
       return;
     }
 
