@@ -410,3 +410,54 @@ test('SVC-9: 不报假成功——被别的程序重新拉起的服务报「停�
     cleanupDir(dir);
   }
 });
+
+test('SVC-10: 远端服务（台账带 host）只验活——探测带上主机、不通亮红灯、自愈不去动它、手动启停被拦', async () => {
+  const { dir, runtimeDir, cfgPath } = makeSvcFixture();
+  try {
+    // 台账加一条远端数据库：Mac 上的 dac-pg（046 12-25 报的形态——只验活不重启）
+    const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+    cfg.services.push({ id: 'dac-pg', label: '社区站数据库（Mac）', shortLabel: 'PG', kind: 'tcp_service', host: '192.168.3.16', port: 5432, autoRestart: false });
+    writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
+
+    const mockInspect = () => ({ byPort: {}, byPid: {}, byProcess: {} });
+    const seen = [];
+    const probeUp = async (port, host) => { seen.push([port, host]); return port !== 8790; }; // dac-pg 通、dac-api 离线
+    const s1 = await getAllStatus({ configPath: cfgPath, probePortFn: probeUp, inspectPidsFn: mockInspect });
+    const pg = s1.services.find((x) => x.id === 'dac-pg');
+    assert.deepEqual(seen.find((x) => x[0] === 5432), [5432, '192.168.3.16'], '远端条目探测时带上主机');
+    assert.deepEqual(seen.find((x) => x[0] === 3000), [3000, null], '本机条目照旧不带主机');
+    assert.equal(pg.light, 'green');
+    assert.equal(pg.running, true);
+    assert.equal(pg.pid, null, '远端服务没有本机进程号');
+    assert.equal(pg.host, '192.168.3.16');
+    assert.equal(pg.auto_restart, false);
+    assert.match(pg.detail, /远端 192\.168\.3\.16:5432 在线 · 只验活/);
+
+    // 远端不通 → 红灯报警（不是灰灯：它不是「按需」服务）
+    const s2 = await getAllStatus({ configPath: cfgPath, probePortFn: async () => false, inspectPidsFn: mockInspect });
+    const pg2 = s2.services.find((x) => x.id === 'dac-pg');
+    assert.equal(pg2.light, 'red');
+    assert.match(pg2.detail, /远端 192\.168\.3\.16:5432 不通/);
+
+    // 自愈：不在线也不去拉它（它不归这台机器启）
+    const started = [];
+    const fakeStatus = async () => ({ services: [{ id: 'dac-pg', running: false, light: 'red', auto_restart: false, manual_stopped: false }] });
+    const w = await runWatchdog({ configPath: cfgPath, getStatusFn: fakeStatus, startFn: async (id) => { started.push(id); return { ok: true, id }; } });
+    assert.deepEqual(started, [], '自愈不去拉远端服务');
+    assert.equal(w.actions[0].action, 'skip_auto_restart_disabled');
+
+    // 手动启停：一律拦住，并说清去哪台机器做；也不给它记「手动停止」
+    const { startService, manualStopFlagPath } = await import('../src/svc/manager.mjs');
+    const st = await startService('dac-pg', { configPath: cfgPath });
+    assert.equal(st.ok, false);
+    assert.equal(st.remote, true);
+    assert.match(st.note, /192\.168\.3\.16:5432/);
+    const sp = await stopService('dac-pg', { configPath: cfgPath });
+    assert.equal(sp.ok, false);
+    assert.equal(sp.remote, true);
+    const { existsSync } = await import('node:fs');
+    assert.equal(existsSync(manualStopFlagPath(runtimeDir, 'dac-pg')), false, '远端服务不被记成手动停止');
+  } finally {
+    cleanupDir(dir);
+  }
+});

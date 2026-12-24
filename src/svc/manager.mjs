@@ -240,7 +240,8 @@ export async function getAllStatus({ configPath = null, probePortFn = tcpProbe, 
     .map((s) => ({ id: s.id, processName: s.processName, cmdMatch: s.cmdMatch || '' }));
 
   // 先完成极速非阻塞 TCP 探活（~3ms），再批量查进程 PID/时长，避免同步子进程阻塞事件循环导致探活误超时
-  const portStates = await Promise.all(cfg.services.map(async (s) => (s.port ? await probePortFn(s.port) : null)));
+  //   台账条目带 host 的（远端服务，如 Mac 上的数据库）就探那台机器；没带的照旧探本机 IPv4＋IPv6
+  const portStates = await Promise.all(cfg.services.map(async (s) => (s.port ? await probePortFn(s.port, s.host || null) : null)));
   const pidMeta = await Promise.resolve(inspectPidsFn({ ports, pids: filePids, processProbes }));
 
   const items = [];
@@ -284,12 +285,15 @@ export async function getAllStatus({ configPath = null, probePortFn = tcpProbe, 
         ? '常驻进程在线'
         : (optional ? (manualStop ? '按需 · 已停止' : '按需 · 未启动') : (manualStop ? '已手动停止' : '进程未运行'));
     } else {
+      // 远端服务（台账带 host）：只验活——在线绿灯、不通红灯；进程号、启停都不归这台机器管
+      const remote = Boolean(s.host);
+      const where = remote ? `${s.host}:${s.port}` : `:${s.port}`;
       running = Boolean(portStates[i]);
-      pid = running ? (pidMeta.byPort?.[String(s.port)] || null) : null;
+      pid = running && !remote ? (pidMeta.byPort?.[String(s.port)] || null) : null;
       light = running ? 'green' : (optional ? 'gray' : 'red');
       detail = running
-        ? `端口 :${s.port} 在线`
-        : (optional ? (manualStop ? '按需 · 已停止' : '按需 · 未启动') : (manualStop ? '已手动停止' : `端口 :${s.port} 未监听`));
+        ? (remote ? `远端 ${where} 在线 · 只验活` : `端口 ${where} 在线`)
+        : (optional ? (manualStop ? '按需 · 已停止' : '按需 · 未启动') : (remote ? `远端 ${where} 不通` : (manualStop ? '已手动停止' : `端口 ${where} 未监听`)));
     }
 
     const pInfo = pid ? (pidMeta.byPid?.[String(pid)] || null) : null;
@@ -299,6 +303,7 @@ export async function getAllStatus({ configPath = null, probePortFn = tcpProbe, 
       short_label: s.shortLabel || s.id,
       kind: s.kind,
       port: s.port,
+      host: s.host || null,
       running,
       light,
       optional,
@@ -347,6 +352,8 @@ function findService(cfg, id) {
 export async function startService(svcId, { configPath = null, waitMs = 6000 } = {}) {
   const cfg = loadServicesConfig(configPath);
   const s = findService(cfg, svcId);
+  // 远端服务（台账带 host）：守护只验活，不替别的机器启动东西
+  if (s.host) return { ok: false, id: s.id, action: 'start', remote: true, note: `这是远端服务（${s.host}:${s.port ?? '-'}），守护只验活；启动要在它所在的机器上做` };
   clearManualStop(cfg.runtimeDir, s.id);
 
   // 幂等检查：已运行则跳过
@@ -445,6 +452,8 @@ export async function stopService(svcId, {
 } = {}) {
   const cfg = loadServicesConfig(configPath);
   const s = findService(cfg, svcId);
+  // 远端服务（台账带 host）：守护只验活，不去停别的机器上的进程，也不给它记「手动停止」
+  if (s.host) return { ok: false, id: s.id, action: 'stop', remote: true, note: `这是远端服务（${s.host}:${s.port ?? '-'}），守护只验活；停止要在它所在的机器上做` };
   if (manual) markManualStop(cfg.runtimeDir, s.id);
 
   if (s.kind === 'a2a_bridge') {
