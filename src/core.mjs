@@ -7,7 +7,7 @@ import { fileURLToPath } from 'url';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HAP_PROXY = 'https://100000whys.cn/mingdao';
 const SHANGPIN = '6a03ceaa7e29abcb297cbdfc';
-export const DIM = { 1: '技能', 2: '想法', 3: '项目', 4: '交流', 5: '原则', 6: '价值观', 7: '目标', 8: '计划', 9: '事迹', 10: '人脉', 11: '资产', 12: '经历' };
+export const DIM = { 1: '技能', 2: '想法', 3: '项目', 4: '流程', 5: '原则', 6: '价值观', 7: '目标', 8: '计划', 9: '事迹', 10: '人脉', 11: '仓库', 12: '经历' };
 
 // ── 数据源层（换真源只改这里）────────────────────────────
 export function loadWorld(baseDir) {

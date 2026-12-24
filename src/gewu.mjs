@@ -39,7 +39,7 @@ const scanTree = (treePath) => {
   for (const n of all) { const a = byId.get(n.id) || []; a.push(n); byId.set(n.id, a); }
 
   // ---- 1 双正身：同 title 多节点（排除归类容器；排除 12 维生命周期维面——千人千面：同名维面挂不同对象是合法形态，位置跟对象走） ----
-  const DIM_FACE = /^(1技能|2想法|3项目|4交流|5规则|6价值|7目标|8计划|9信息|10人脉|11仓|12经历|.*的规范|.*的理念|.*的思考|关于.*的思考)$/;
+  const DIM_FACE = /^(1技能|2想法|3项目|4流程|5规则|6价值|7目标|8计划|9信息|10人脉|11仓|12经历|.*的规范|.*的理念|.*的思考|关于.*的思考)$/;
   const byTitle = new Map();
   for (const n of all) {
     const t = String(n.title || '').trim();
