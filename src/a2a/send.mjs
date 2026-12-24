@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 
 const cfg = JSON.parse(readFileSync(process.env.A2A_CONFIG || 'config/a2a.local.json', 'utf8'));
 const SERVER = process.env.A2A_SERVER || cfg.serverUrl || `http://localhost:${cfg.port || 8787}`;
-const NOTIFY = process.env.A2A_NOTIFY || 'C:/temp/fsj-logs/a2a-inbox-notify.jsonl';
+const NOTIFY = process.env.A2A_NOTIFY || 'D:/Item/fsj-run/a2a-bridge/a2a-inbox-notify.jsonl';
 const [, , to, ...rest] = process.argv;
 const fromFlag = process.argv.indexOf('--from');
 const from = fromFlag > 0 ? process.argv[fromFlag + 1] : 'win-main';

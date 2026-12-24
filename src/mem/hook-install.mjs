@@ -11,7 +11,7 @@ export const HOOK_COMMAND = `node ${resolve(HERE, '../../bin/fsj.mjs').replace(/
 const MARK = ' mem sub ask';
 
 export function defaultBackupDir() {
-  return process.platform === 'win32' ? 'C:/temp/fsj-logs/svc/hook-backups' : resolve(tmpdir(), 'fsj-logs/hook-backups');
+  return process.platform === 'win32' ? 'D:/Item/fsj-run/svc/hook-backups' : resolve(tmpdir(), 'fsj-logs/hook-backups');
 }
 
 const isOurs = (h) => Boolean(h) && typeof h === 'object' && typeof h.command === 'string' && h.command.includes(MARK);

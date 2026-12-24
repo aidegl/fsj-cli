@@ -35,7 +35,7 @@ export const DEFAULTS = Object.freeze({
   keepAliveSec: 60,
   gpuMinFreeMiB: 2048,
   gpuMaxUtilPct: 50,
-  runtimeDir: 'C:/temp/fsj-logs/svc',
+  runtimeDir: 'D:/Item/fsj-run/svc',
 });
 
 // 整理失败（模型超时、输出不是合法 JSON）的文件隔这么久才重试，免得每 10 分钟白烧一次显卡

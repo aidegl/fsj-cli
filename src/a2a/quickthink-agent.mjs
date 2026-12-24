@@ -10,7 +10,7 @@ const SERVER = process.env.A2A_SERVER || `http://localhost:${cfg.port || 8787}`;
 const MODEL = process.env.A2A_QWEN_MODEL || 'qwen3:14b';
 const OLLAMA = process.env.A2A_OLLAMA || 'http://localhost:11434';
 // 收件通知（东城 11-26 令：win 收到消息先知会小风会话，再由其转发 01）——每收一条追加一行，定时任务读尾转发
-const NOTIFY = process.env.A2A_NOTIFY || 'C:/temp/fsj-logs/a2a-inbox-notify.jsonl';
+const NOTIFY = process.env.A2A_NOTIFY || 'D:/Item/fsj-run/a2a-bridge/a2a-inbox-notify.jsonl';
 const notify = (obj) => { try { appendFileSync(NOTIFY, JSON.stringify({ at: new Date().toISOString(), ...obj }) + '\n'); } catch {} };
 
 async function quickthink(payload) {

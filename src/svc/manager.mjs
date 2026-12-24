@@ -25,7 +25,7 @@ export function loadServicesConfig(configPath = null) {
   const p = resolve(configPath || process.env.FSJ_SVC_CONFIG || DEFAULT_SERVICES_CONFIG);
   if (!existsSync(p)) throw new Error(`未找到服务清单：${p}`);
   const cfg = JSON.parse(readFileSync(p, 'utf8'));
-  const runtimeDir = resolve(cfg.runtimeDir || 'C:/temp/fsj-logs/svc');
+  const runtimeDir = resolve(cfg.runtimeDir || 'D:/Item/fsj-run/svc');
   mkdirSync(runtimeDir, { recursive: true });
   return { path: p, runtimeDir, ...cfg };
 }

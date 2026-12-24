@@ -413,7 +413,7 @@ export class A2AHookBridge {
     burstWindowMs = 60_000,
     maxBurst = 4,
     tenantDailyLimits = {},
-    alertLogPath = 'C:/temp/fsj-logs/a2a-alerts.jsonl',
+    alertLogPath = 'D:/Item/fsj-run/a2a-bridge/a2a-alerts.jsonl',
     llmInvoker = null,
     claudeOptions = {},
     systemContext = '',

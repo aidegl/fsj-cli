@@ -4,7 +4,7 @@ import { AgentClient } from './client.mjs';
 import { readFileSync, appendFileSync } from 'node:fs';
 
 const cfg = JSON.parse(readFileSync(process.env.A2A_CONFIG || 'config/a2a.local.json', 'utf8'));
-const NOTIFY = process.env.A2A_NOTIFY || 'C:/temp/fsj-logs/a2a-inbox-notify.jsonl';
+const NOTIFY = process.env.A2A_NOTIFY || 'D:/Item/fsj-run/a2a-bridge/a2a-inbox-notify.jsonl';
 const notify = (obj) => { try { appendFileSync(NOTIFY, JSON.stringify({ at: new Date().toISOString(), agent: 'jingzong-01', ...obj }) + '\n'); } catch {} };
 
 const c = new AgentClient({

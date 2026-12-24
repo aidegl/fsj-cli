@@ -33,7 +33,7 @@
       "startArgs": ["/c", "D:\\Item\\dongcheng-ai-community\\scripts\\dac-web-bg.cmd"],
       "cwd": "D:/Item/dongcheng-ai-community/apps/web",
       "autoRestart": true,
-      "description": "Next.js 生产前端（常驻自愈，本机 :3000 / 公网 100000whys.cn）"
+      "description": "Next.js 生产前端（常驻自愈，本机 :3000 / 公网 donggeliaoai.com；旧域名 100000whys.cn 已弃用）"
     },
     {
       "id": "dac-api",
@@ -47,7 +47,7 @@
       "startArgs": ["/c", "D:\\Item\\dongcheng-ai-community\\scripts\\dac-server-bg.cmd"],
       "cwd": "D:/Item/dongcheng-ai-community",
       "autoRestart": true,
-      "description": "Fastify 业务与 SQLite 账本后端（常驻自愈，:8790）"
+      "description": "Fastify 业务与 SQLite 账本后端（常驻自愈，:8790）。管理员与队内名单不配在这里——守护不传台账里的 env；真配置源是 D:/Item/dongcheng-ai-community/.env 的 DAC_ADMIN_USERNOS / DAC_TEAM_USERNOS，改后 fsj svc restart dac-api 生效"
     },
     {
       "id": "chrome-cdp",
@@ -198,7 +198,7 @@
       ],
       "cwd": "D:/Item/fsj-cli",
       "autoRestart": true,
-      "description": "公开图床只读文件服务（东城 12-14 亲批对外）：D:/Item/assets 仓库经 :8791 对外，Mac 隧道门牌 img.100000whys.cn 转发至此；机密文件勿入仓"
+      "description": "公开图床只读文件服务（东城 12-14 亲批对外）：D:/Item/assets 仓库与社区附件公开端点 /f/{rowid} 经 :8791 对外，Cloudflare 隧道门牌 assets.donggeliaoai.com 转发至此（旧门牌 img.100000whys.cn 已弃用）；机密文件勿入仓"
     },
     {
       "id": "skills-gate",
