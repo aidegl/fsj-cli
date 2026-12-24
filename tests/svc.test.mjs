@@ -461,3 +461,44 @@ test('SVC-10: 远端服务（台账带 host）只验活——探测带上主机�
     cleanupDir(dir);
   }
 });
+
+test('SVC-11: 快探——只管台账标了间隔的服务；不通才拉起；手动停止的、没标的、远端的都不碰；间隔没到不重复探', async () => {
+  const { dir, runtimeDir, cfgPath } = makeSvcFixture();
+  try {
+    const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+    cfg.services.find((x) => x.id === 'dac-web').fastProbeMs = 20000; // 标了：归快探管
+    // dac-api 不标：照旧只走 5 分钟巡检
+    cfg.services.push({ id: 'dac-pg', kind: 'tcp_service', host: '192.168.3.16', port: 5432, autoRestart: false, fastProbeMs: 20000 }); // 远端：标了也不碰
+    cfg.services.push({ id: 'assets-x', kind: 'tcp_service', port: 8791, fastProbeMs: 20000, autoRestart: true }); // 标了但被手动停止
+    writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
+    markManualStop(runtimeDir, 'assets-x');
+
+    const { startFastGuard } = await import('../src/svc/manager.mjs');
+    let timers = 0; const cleared = []; const probed = []; const recoveredList = [];
+    let t = 1_000_000;
+    let webUp = false; // dac-web 通不通，由测试切换
+    const g = startFastGuard({
+      configPath: cfgPath,
+      probeFn: async (port) => { probed.push(port); return port !== 3000 || webUp; }, // 起初只有 dac-web（3000）不通
+      recoverFn: async (id) => { recoveredList.push(id); return { ok: true, id, pid: 4242 }; },
+      setTimer: (fn, ms) => { timers++; assert.equal(ms, 5000, '每 5 秒一拍'); return { unref() {} }; },
+      clearTimer: (tm) => cleared.push(tm),
+      clock: () => t,
+    });
+    assert.equal(timers, 1);
+    assert.deepEqual(await g.tick(), { checked: 1, recovered: ['dac-web'] }, '只探了 dac-web，并把它拉起');
+    assert.deepEqual(probed, [3000], '没标的、手动停止的、远端的都没探');
+    t += 5000; // 间隔没到
+    assert.deepEqual(await g.tick(), { checked: 0, recovered: [] });
+    assert.equal(recoveredList.length, 1, '不重复下手');
+    t += 20000; webUp = true; // 到了间隔，这回 dac-web 通了
+    assert.deepEqual(await g.tick(), { checked: 1, recovered: [] });
+    assert.deepEqual(probed, [3000, 3000]);
+    assert.equal(recoveredList.length, 1, '通了就不拉');
+    g.stop();
+    assert.equal(cleared.length, 1);
+    assert.deepEqual(await g.tick(), { checked: 0, recovered: [] }, '停了以后不再探');
+  } finally {
+    cleanupDir(dir);
+  }
+});

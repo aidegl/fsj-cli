@@ -604,3 +604,63 @@ export async function runWatchdog({
     release();
   }
 }
+
+// 快探（052 12-25；01 批）。为什么要有：正式站三个服务意外停机时，原来要等 5 分钟一轮的巡检才拉回，
+//   对外最长 5 分钟不可用（12-18 网页服务被停了 3 分半才回来就是这毛病）。
+//   守护面板进程本来就常驻，让它多干一件事：台账里标了 fastProbeMs 的服务，按那个间隔探一次端口，不通就走原有的拉起流程。
+//   没标 fastProbeMs 的服务照旧只走 5 分钟巡检。手动停止的、不自动重启的、远端只验活的都不碰。
+//   不会把活着的服务重启：拉起前 startService 会先确认它确实没在跑，端口抖一下不触发。
+export const FAST_GUARD_TICK_MS = 5000;
+
+export function startFastGuard({
+  configPath = null,
+  probeFn = tcpProbe,
+  recoverFn = null,
+  setTimer = setInterval,
+  clearTimer = clearInterval,
+  clock = () => Date.now(),
+} = {}) {
+  const nextAt = new Map(); // 服务 id → 下次该探的时刻
+  const inflight = new Set(); // 正在拉起中的，不重复下手
+  let stopped = false;
+  const log = (line) => {
+    try {
+      const cfg = loadServicesConfig(configPath);
+      appendFileSync(resolve(cfg.runtimeDir, 'watchdog.log'), `[${nowIso8()}] ${line}\n`, 'utf8');
+    } catch { /* 日志写不进去也不能影响拉起 */ }
+  };
+  const tick = async () => {
+    if (stopped) return { checked: 0, recovered: [] };
+    let cfg;
+    try { cfg = loadServicesConfig(configPath); } catch { return { checked: 0, recovered: [] }; }
+    const now = clock();
+    let checked = 0;
+    const recovered = [];
+    for (const s of cfg.services) {
+      if (stopped) break;
+      const every = Number(s.fastProbeMs);
+      if (!s.port || !Number.isFinite(every) || every <= 0 || s.host) continue; // 只管标了间隔的本机端口服务
+      if (s.autoRestart === false || inflight.has(s.id) || isManuallyStopped(cfg.runtimeDir, s.id)) continue;
+      if ((nextAt.get(s.id) ?? 0) > now) continue;
+      nextAt.set(s.id, now + every);
+      checked++;
+      let ok = false;
+      try { ok = await probeFn(s.port, null); } catch { ok = false; }
+      if (ok || stopped) continue;
+      inflight.add(s.id);
+      try {
+        const res = await (recoverFn ? recoverFn(s.id) : startService(s.id, { configPath }));
+        recovered.push(s.id);
+        log(`fast_probe_restart ${s.id} ok=${res ? Boolean(res.ok) : false} pid=${res && res.pid ? res.pid : '-'}`);
+      } catch (e) {
+        log(`fast_probe_restart ${s.id} ok=false error=${String((e && e.message) || e).slice(0, 200)}`);
+      } finally {
+        inflight.delete(s.id);
+      }
+    }
+    return { checked, recovered };
+  };
+  const timer = setTimer(() => { tick(); }, FAST_GUARD_TICK_MS);
+  if (timer && typeof timer.unref === 'function') timer.unref(); // 不拖住进程退出
+  return { tick, stop: () => { stopped = true; clearTimer(timer); } };
+}

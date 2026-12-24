@@ -11,6 +11,7 @@ import {
   readServiceLogs,
   restartService,
   runWatchdog,
+  startFastGuard,
   startService,
   stopService,
   tcpProbe,
@@ -157,6 +158,8 @@ export async function run(rawArgs, { json = false } = {}) {
       writeFileSync(pidFile, String(process.pid), 'utf8');
       const { url } = await startSvcApiServer({ configPath, port });
       console.error(`[fsj-svc-api] listening on ${url}`);
+      // 快探（01 12-24 批）：台账里标了 fastProbeMs 的服务由这个常驻进程按短间隔探活，不通就拉起
+      startFastGuard({ configPath });
       process.on('SIGINT', () => { try { unlinkSync(pidFile); } catch {} process.exit(0); });
       process.on('SIGTERM', () => { try { unlinkSync(pidFile); } catch {} process.exit(0); });
       await new Promise(() => {});
