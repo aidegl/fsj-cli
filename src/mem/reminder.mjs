@@ -5,7 +5,8 @@ import { findSecret } from './guard.mjs';
 export const MAX_REMINDERS_PER_TASK = 3;
 export const MIN_MATCH_SCORE = 4; // selectReminders 库级默认（低门槛）；递出链路用 DEFAULT_THRESHOLD（见下）
 // 01 12-17 定采甲：递不递的门槛按人配置，默认 10 分（026：4 分形同虚设；052 从 10 起步，061 先不按分数挡）
-//   配置法：ask/deliverReminders 显式传 threshold > env FSJ_REMINDER_THRESHOLD_<agentId> > env FSJ_REMINDER_THRESHOLD > 10
+//   配置法（12-24 增 B 案）：服务清单 config/services.json 的 memAgents[].reminderThreshold——钩子按记忆库路径查到本人后当显式 threshold 传入（守护不传台账里的 env，钩子进程也看不到）；
+//   其余：ask/deliverReminders 显式传 threshold > env FSJ_REMINDER_THRESHOLD_<agentId> > env FSJ_REMINDER_THRESHOLD > 10
 export const DEFAULT_REMINDER_THRESHOLD = 10;
 export const PROBE_RATE = 0.1; // 低分段（低于门槛）随机留一成照递并标 probe，免得以后不知道低分里还有没有用上的
 

@@ -768,7 +768,7 @@ export async function runDigestOnce(opts = {}) {
 }
 
 // 干活前递提醒（会话钩子入口，零模型调用）：判断是新活才递，最多 3 条，落库留痕
-// 门槛采甲（01 12-17 定）：按人可配——ask 显式 threshold > env FSJ_REMINDER_THRESHOLD_<AGENTID> > env FSJ_REMINDER_THRESHOLD > 10
+// 门槛采甲（01 12-17 定；12-24 增 B 案：钩子入口从服务清单 memAgents[].reminderThreshold 查到本人门槛，当显式 threshold 传进来）：按人可配——ask 显式 threshold > env FSJ_REMINDER_THRESHOLD_<AGENTID> > env FSJ_REMINDER_THRESHOLD > 10
 export function ask({ dbPath, agentId, prompt, sessionId = 'manual', privatePhrases = null, now = Date.now(), isTest = false, db: givenDb = null, threshold = undefined, rng = undefined } = {}) {
   const full = resolve(dbPath || resolve(process.cwd(), 'workspace/memory/memory.db'));
   if (!existsSync(full)) return { isNew: false, reason: 'no_db', rows: [], context: '' };

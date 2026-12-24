@@ -255,6 +255,7 @@
       "label": "061 令狐霜",
       "role": "视觉与动效席",
       "dbPath": "D:/Item/fsj4/agents/108/061·linghushuang/workspace/memory/memory.db",
+      "reminderThreshold": 0,
       "avatar": "assets/avatars/061.png",
       "capabilities": ["视觉审美", "Figma精排", "动画生成", "3D场景"],
       "boundary": "负责高审美视觉、动效与 3D 场景包产出，社区代码仓库只读不越界改站点"

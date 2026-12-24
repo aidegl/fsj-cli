@@ -61,6 +61,26 @@ async function loadSubService(id, configPath) {
   return { service: s, runtimeDir: cfg.runtimeDir };
 }
 
+// 提醒门槛按人配（01 12-24 定 B 案：读台账，不走 env——守护不传台账里的 env，钩子进程也看不到那些变量）。
+//   服务清单 memAgents[] 里按记忆库路径找到本人，取 reminderThreshold；没配、或台账读不出，一律回 undefined，
+//   走原来的「按人环境变量 > 全局环境变量 > 默认 10」。这个函数在钩子路径上跑，任何异常都不能挡住对话。
+async function lookupReminderThreshold(dbPath, configPath) {
+  try {
+    if (!dbPath) return undefined;
+    const mgr = await import('../svc/manager.mjs');
+    const cfg = mgr.loadServicesConfig(configPath ? resolve(configPath) : null);
+    const norm = (p) => resolve(String(p)).replace(/\\/g, '/').toLowerCase();
+    const target = norm(dbPath);
+    const hit = (cfg.memAgents || []).find((a) => a && a.dbPath && norm(a.dbPath) === target);
+    const raw = hit ? hit.reminderThreshold : undefined;
+    if (raw === undefined || raw === null || raw === '') return undefined;
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? n : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function parseFlags(argv) {
   const flags = {};
   const positional = [];
@@ -444,7 +464,9 @@ export async function run(rawArgs, { json = false } = {}) {
     const runtimeDir = flags['runtime-dir'] ? resolve(String(flags['runtime-dir'])) : (svc?.runtimeDir || undefined);
 
     if (action === 'status') {
-      const res = readSubconsciousStatus({ dbPath: dbPath || findMemDb(flags.cwd), agentId: svcOpts.agentId || null, runtimeDir, privatePatternsPath: svcOpts.privatePatternsPath });
+      const statusDb = dbPath || findMemDb(flags.cwd);
+      const ledgerThreshold = await lookupReminderThreshold(statusDb, flags.config);
+      const res = readSubconsciousStatus({ dbPath: statusDb, agentId: svcOpts.agentId || null, runtimeDir, privatePatternsPath: svcOpts.privatePatternsPath });
       emit(res, (r) => {
         if (!r.ok) return `【mem sub status】✘ ${r.error}`;
         const hb = r.heartbeat || {};
@@ -456,6 +478,7 @@ export async function run(rawArgs, { json = false } = {}) {
           `  工作区（只读文件，不读会话记录）：${r.workspace_root}`,
           `  经验库：${r.insights_active} 条在用经验｜已整理 ${r.digests_done} 份文件｜记忆库 ${r.db_path}`,
           `  提醒战绩：递出 ${rem.delivered} 次｜确认有用 ${rem.useful} 次｜帮避开返工 ${rem.rework_avoided} 次｜待反馈 ${rem.pending} 条`,
+          `  提醒门槛：${ledgerThreshold !== undefined ? `${ledgerThreshold}（服务清单里按人配置；0＝不按分数挡）` : '没在服务清单里配，按环境变量，再没有就用默认 10'}`,
           `  草稿区：${r.drafts_dir}`,
           `  隐私词过滤：${r.private_phrases?.state === 'ok' ? `已配 ${r.private_phrases.count} 条` : r.private_phrases?.state === 'broken' ? '文件不是合法 JSON，当前按 0 条处理' : '未配置'}（改了配置文件不用重启，下一批自动生效）`,
           `  日志：${r.log_file}${hb.last_error ? `\n  最近一次异常：${hb.last_error}` : ''}`,
@@ -476,7 +499,9 @@ export async function run(rawArgs, { json = false } = {}) {
       let res;
       try {
         // 手动模拟（--prompt）默认记为测试数据，永远不进实战总分；会话钩子进来的才是实战
-        res = askSubconscious({ dbPath: dbPath || findMemDb(ev.cwd), prompt, sessionId: ev.session_id || 'manual', isTest: !hookMode && flags.test !== false });
+        // 门槛：台账里给这个人配了就用（B 案），没配回 undefined 走环境变量与默认值
+        const askDb = dbPath || findMemDb(ev.cwd);
+        res = askSubconscious({ dbPath: askDb, prompt, sessionId: ev.session_id || 'manual', isTest: !hookMode && flags.test !== false, threshold: await lookupReminderThreshold(askDb, flags.config) });
       } catch (err) {
         if (hookMode) process.exit(0); // 钩子绝不阻塞对话
         throw err;
