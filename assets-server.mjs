@@ -189,4 +189,4 @@ const server = createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '0.0.0.0', () => console.log(`[assets-server] :${PORT} -> ${ROOT} (公开只读)`));
+server.listen(PORT, '0.0.0.0', () => console.log(`[assets-server] :${PORT} -> ${ROOT} (公开只读)\n[assets-server] 附件库=${DAC_DB_PATH}（只读，/f/ 用）｜对象目录=${DAC_OBJECTS_DIR}（043 建议 12-25：启动即报实际连接路径，防临时实例静默连错库）`));
