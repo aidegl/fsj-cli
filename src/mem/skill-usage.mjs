@@ -1,0 +1,148 @@
+// 技能使用记录——离线采集与汇总（052 2026-12-25；口径由 01 12-24 定，台账第四件）
+//
+// 记什么：只记「事件元数据」——谁、何时、加载了哪个技能、出自哪个会话。**不读、不存、不输出任何对话内容与提示词。**
+// 怎么采：不给人装钩子（一条坏钩子会拖慢全队）。各会话的记录文件本来就记着每次工具调用，
+//   这里离线读它、只把「Skill 工具被调用」的那一行挑出来。流式逐行读，先用字符串过滤再解析——
+//   记录文件合计有好几个 GB，逐行都解析一遍太慢。
+// 怎么认人：会话记录按「启动它的工作目录」分文件夹，文件夹名是路径的转义形态，
+//   形如 D--Item-fsj4-agents-108-052-xiaofeng → 052。对不上的（在 fsj-cli、社区仓等目录下开的会话）记为未归属，如实列出。
+// 幂等：同一会话、同一技能、同一时刻只算一次——记录被重读不会翻倍。
+// 第一版范围（01 定）：只出汇总表，不入库、不挂守护。「fsj 命令调用」那一类事件另由 fsj.mjs 入口埋点补充，不在这里。
+// 未覆盖：Mac 上两个人的会话记录不在本机，由调用方在输出里标明。
+import { createReadStream, existsSync, readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+
+export const DEFAULT_PROJECTS_DIR = 'C:/Users/99739/.claude/projects';
+export const SKILL_MARKERS = ['"name":"Skill"', '"name": "Skill"'];
+
+/** 会话记录所在文件夹名 → 人的编号；不是据点下开的会话回 null */
+export function agentOfProjectKey(key) {
+  const m = /-agents-\d+-(\d{3})-[a-z]+$/i.exec(String(key || ''));
+  return m ? m[1] : null;
+}
+
+/** 一行记录里的技能加载事件（可能一条消息里调了多个技能）。没有就回空数组 */
+export function skillEventsOfLine(line, fallback = {}) {
+  if (!SKILL_MARKERS.some((m) => line.includes(m))) return [];
+  let j;
+  try { j = JSON.parse(line); } catch { return []; }
+  const content = Array.isArray(j?.message?.content) ? j.message.content : [];
+  const sessionId = String(j.sessionId ?? fallback.sessionId ?? '');
+  const out = [];
+  for (const b of content) {
+    if (!b || b.type !== 'tool_use' || b.name !== 'Skill') continue;
+    const skill = String(b.input?.skill ?? '').trim();
+    if (skill) out.push({ skill, used_at: String(j.timestamp ?? ''), session_id: sessionId });
+  }
+  return out;
+}
+
+/**
+ * 扫全部会话记录，收集技能加载事件。
+ * @returns {Promise<{ events: Array<{agent_id: string|null, project_key: string, session_id: string, skill: string, used_at: string}>, files: number, bytes: number, unreadable: string[] }>}
+ */
+export async function scanSkillUsage({ projectsDir = DEFAULT_PROJECTS_DIR } = {}) {
+  const events = [];
+  const seen = new Set();
+  let files = 0; let bytes = 0;
+  const unreadable = [];
+  if (!existsSync(projectsDir)) return { events, files, bytes, unreadable };
+  const isTs = (s) => Number.isFinite(Date.parse(s));
+  for (const key of readdirSync(projectsDir)) {
+    const pdir = join(projectsDir, key);
+    let st;
+    try { st = statSync(pdir); } catch { continue; }
+    if (!st.isDirectory()) continue;
+    const agentId = agentOfProjectKey(key);
+    for (const f of readdirSync(pdir)) {
+      if (!f.endsWith('.jsonl')) continue;
+      const fp = join(pdir, f);
+      try { bytes += statSync(fp).size; } catch { continue; }
+      files++;
+      const sessionIdFromFile = f.replace(/\.jsonl$/, '');
+      const rl = createInterface({ input: createReadStream(fp, { encoding: 'utf8' }), crlfDelay: Infinity });
+      try {
+        for await (const line of rl) {
+          for (const e of skillEventsOfLine(line, { sessionId: sessionIdFromFile })) {
+            if (!isTs(e.used_at)) continue;
+            const sid = e.session_id || sessionIdFromFile;
+            const dedupe = `${sid}\u0000${e.skill}\u0000${e.used_at}`;
+            if (seen.has(dedupe)) continue;
+            seen.add(dedupe);
+            events.push({ agent_id: agentId, project_key: key, session_id: sid, skill: e.skill, used_at: e.used_at });
+          }
+        }
+      } catch (err) {
+        unreadable.push(fp);
+      }
+    }
+  }
+  return { events, files, bytes, unreadable };
+}
+
+/**
+ * 汇总：按「人 × 技能」出近 N 天各用了几次、上次什么时候用。
+ * @param {Array<{agent_id: string|null, skill: string, used_at: string}>} events
+ * @param {{ now?: number, windows?: number[], agent?: string|null, skill?: string }} o
+ */
+export function summarize(events, { now = Date.now(), windows = [7, 30], agent = undefined, skill = undefined } = {}) {
+  const win = [...new Set(windows)].sort((a, b) => a - b);
+  const cell = () => ({ total: 0, last: 0, win: Object.fromEntries(win.map((d) => [d, 0])) });
+  const byPair = new Map();
+  const bySkill = new Map();
+  const people = new Set();
+  for (const e of events) {
+    if (agent !== undefined && (e.agent_id ?? null) !== agent) continue;
+    if (skill !== undefined && e.skill !== skill) continue;
+    const who = e.agent_id ?? null;
+    const t = Date.parse(e.used_at);
+    if (!Number.isFinite(t)) continue;
+    if (who) people.add(who);
+    let pair = byPair.get(`${who}\u0000${e.skill}`);
+    if (!pair) byPair.set(`${who}\u0000${e.skill}`, pair = { agent_id: who, skill: e.skill, ...cell() });
+    let sk = bySkill.get(e.skill);
+    if (!sk) bySkill.set(e.skill, sk = { skill: e.skill, ...cell() });
+    for (const c of [pair, sk]) {
+      c.total++;
+      if (t > c.last) c.last = t;
+      for (const d of win) if (t >= now - d * 86400000) c.win[d]++;
+    }
+  }
+  const rank = (a, b) => (b.win[win[0]] - a.win[win[0]]) || (b.total - a.total) || a.skill.localeCompare(b.skill);
+  return {
+    windows: win,
+    pairs: [...byPair.values()].sort((a, b) => rank(a, b) || String(a.agent_id).localeCompare(String(b.agent_id))),
+    skills: [...bySkill.values()].sort(rank),
+    people: [...people].sort(),
+  };
+}
+
+/** 技能池：各处登记的技能目录名（组织库、各人据点、用户全局）。只收目录名，不读内容 */
+export function collectSkillPool({ fsjRoot = 'D:/Item/fsj4', userHome = 'C:/Users/99739' } = {}) {
+  const dirs = [
+    join(fsjRoot, '.claude', 'skills'),
+    join(userHome, '.claude', 'skills'),
+    join(userHome, '.agents', 'skills'),
+  ];
+  const agentsDir = join(fsjRoot, 'agents', '108');
+  if (existsSync(agentsDir)) {
+    for (const a of readdirSync(agentsDir)) {
+      const p = join(agentsDir, a, '.claude', 'skills');
+      if (existsSync(p)) dirs.push(p);
+    }
+  }
+  const pool = new Map(); // 技能名 → 登记处列表
+  for (const d of dirs) {
+    let names;
+    try { names = readdirSync(d, { withFileTypes: true }); } catch { continue; }
+    for (const n of names) {
+      if (!n.isDirectory() || n.name.startsWith('.')) continue;
+      if (!existsSync(join(d, n.name, 'SKILL.md'))) continue;
+      const arr = pool.get(n.name) || [];
+      arr.push(d.replace(/\\/g, '/'));
+      pool.set(n.name, arr);
+    }
+  }
+  return pool;
+}

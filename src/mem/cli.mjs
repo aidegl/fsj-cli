@@ -121,6 +121,7 @@ function printUsage() {
     '  fsj mem schema    inspect | health | create-table | add-field | promote | deprecate | migrations --db <path>',
     '  fsj mem causal      add | update | list --db <path>',
     '  fsj mem backup     [--db <path>] [--out-dir <dir>] [--agent <id>] [--keep N]   （记忆库一致性备份，只读源库；默认放 D:/Item/fsj-run/backup/memory，每人留最近 7 份）',
+    '  fsj mem skill-usage [--days N] [--agent <id>] [--skill <名>] [--limit N]   （技能使用汇总：离线扫会话记录，只取「谁何时加载了哪个技能」，不读对话内容；不入库）',
     '  fsj mem reminder    list [--limit N] | feedback --id <REM-xxx> --value used|unused [--note "…"]   （list 默认只列最近 30 条）',
     '  fsj mem sub        status | digest | ask | guard-test | run --db <path> [--svc <服务id>] [--runtime-dir <dir>]（本机潜意识后台）',
     '  fsj mem sub hook   [--cwd <据点目录>] [--dry-run] [--uninstall]（把「开新活时递提醒」的会话钩子装进该据点，重复跑不会装两份）',
@@ -432,6 +433,51 @@ export async function run(rawArgs, { json = false } = {}) {
       `【mem backup】✓ ${r.agentId} 的记忆库已备份\n` +
       `  备份文件：${r.file}（${(r.sizeBytes / 1024).toFixed(0)} KB，完整性检查通过）\n` +
       `  现保留 ${r.kept} 份${r.removed.length ? `，清掉旧的 ${r.removed.length} 份` : ''}`);
+    return;
+  }
+
+  if (sub === 'skill-usage') {
+    // 技能使用记录·第一版（01 12-24 定口径）：离线扫会话记录，出一张「人 × 技能」的使用汇总表。
+    //   只提取技能加载事件的元数据（谁、何时、哪个技能、哪个会话），不读不存不输出任何对话内容。
+    //   本版不入库、不挂守护；「fsj 命令调用」那一类事件另由入口埋点补充。
+    const { scanSkillUsage, summarize, collectSkillPool } = await import('./skill-usage.mjs');
+    const windows = flags.days ? [Math.max(1, Math.trunc(Number(flags.days)) || 7)] : [7, 30];
+    const limit = flags.limit ? Math.max(1, Math.trunc(Number(flags.limit))) : 25;
+    // 会话记录不在本机的人：如实标「未覆盖」，不让看表的人以为他们零使用
+    const UNCOVERED = [{ agent: '046', why: '会话记录在 Mac 上' }, { agent: '097', why: '会话记录在 Mac 上' }];
+    const t0 = Date.now();
+    const scanned = await scanSkillUsage({});
+    const sum = summarize(scanned.events, { windows, agent: flags.agent ? String(flags.agent) : undefined, skill: flags.skill ? String(flags.skill) : undefined });
+    const pool = flags.skill || flags.agent ? new Map() : collectSkillPool({});
+    const usedRecently = new Set(summarize(scanned.events, { windows: [Math.max(...windows)] }).skills.map((s) => s.skill));
+    const usedAny = new Set(scanned.events.map((e) => e.skill));
+    const zero = [...pool.entries()].filter(([name]) => !usedRecently.has(name))
+      .map(([skill, where]) => ({ skill, where, never: !usedAny.has(skill) })).sort((a, b) => a.skill.localeCompare(b.skill));
+    const res = {
+      ok: true, windows, files: scanned.files, bytes: scanned.bytes, unreadable: scanned.unreadable,
+      events: scanned.events.length, people: sum.people, uncovered: UNCOVERED, ms: Date.now() - t0,
+      pairs_total: sum.pairs.length, pairs: sum.pairs.slice(0, limit), skills_total: sum.skills.length, skills: sum.skills.slice(0, limit),
+      pool: { total: pool.size, zero_total: zero.length, zero: zero.slice(0, limit), never_used_total: zero.filter((z) => z.never).length },
+    };
+    const fmtT = (ms) => { const d = new Date(ms); const p = (n) => String(n).padStart(2, '0'); return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
+    const pad = (s, n) => (String(s).length >= n ? String(s) + ' ' : String(s) + ' '.repeat(n - String(s).length));
+    const wid = Math.min(34, Math.max(8, ...sum.pairs.slice(0, limit).map((x) => x.skill.length)));
+    emit(res, (r) => {
+      const head = [`【mem skill-usage】扫了 ${r.files} 个会话文件（${(r.bytes / 1024 / 1024 / 1024).toFixed(2)} GB）｜技能加载 ${r.events} 次｜有记录的 ${r.people.length} 人｜用时 ${(r.ms / 1000).toFixed(1)} 秒`];
+      head.push(`  覆盖范围：只含本机上的会话记录；${r.uncovered.map((u) => `${u.agent}（${u.why}）`).join('、')} 未覆盖，别把他们当成零使用。`);
+      if (r.unreadable.length) head.push(`  有 ${r.unreadable.length} 个文件读到一半坏了，已跳过。`);
+      head.push('');
+      head.push(`按人 × 技能（近 ${r.windows.join('／')} 天；共 ${r.pairs_total} 行，列前 ${r.pairs.length} 行）`);
+      head.push(`  ${pad('人', 6)}${pad('技能', wid)}${r.windows.map((d) => pad('近' + d + '天', 8)).join('')}${pad('总计', 7)}上次使用`);
+      if (!r.pairs.length) head.push('  （这个范围里没有记录）');
+      for (const x of r.pairs) head.push(`  ${pad(x.agent_id ?? '未归属', 6)}${pad(x.skill, wid)}${r.windows.map((d) => pad(x.win[d], 8)).join('')}${pad(x.total, 7)}${fmtT(x.last)}`);
+      if (r.pool.total) {
+        head.push('');
+        head.push(`零使用：技能池里登记了 ${r.pool.total} 个技能，近 ${Math.max(...r.windows)} 天一次都没人加载过的有 ${r.pool.zero_total} 个（其中从没被加载过的 ${r.pool.never_used_total} 个）——清技能池看这里`);
+        for (const z of r.pool.zero) head.push(`  ${z.skill}${z.never ? '（从没加载过）' : ''}  登记在：${z.where.map((w) => w.replace(/^D:\/Item\/fsj4\/agents\/108\//, '据点 ').replace(/^D:\/Item\/fsj4\//, '组织库 ').replace(/^C:\/Users\/99739\//, '用户 ')).join('、')}`);
+      }
+      return head.join('\n');
+    });
     return;
   }
 
