@@ -264,6 +264,17 @@ export function checkText(text, ctx) {
       bad('bad_zhengshen', `zhengshen「${raw.slice(0, 40)}」不像链接或路径——写 Notion URL、文件路径或 wikilink`, zhengshenKey.lineNo);
   }
 
+  // dim（维/时辰类别）校验（079 定稿 §六：术语以 Figma 分区名为准——十二类正名）
+  const DIM_NAMES = ['子·计划01', '丑·信息02', '寅·技术03', '卯·想法04', '辰·人脉05', '巳·项目06', '午·流程07', '未·仓08', '申·规则09', '酉·价值10', '戌·经验11', '亥·目标12'];
+  const dimKey = firstKey('dim');
+  if (dimKey) {
+    const raw = String(dimKey.value ?? '').trim();
+    if (!raw) bad('empty_dim', 'dim 是空的——写维/时辰类别（如 子·计划01）', dimKey.lineNo);
+    else if (!DIM_NAMES.includes(raw))
+      bad('bad_dim', `dim「${raw}」不在十二类正名里（合法值：${DIM_NAMES.join('／')}）——术语以 079 正身页 §六 Figma 分区名为准`, dimKey.lineNo);
+    // dim 与 grid 所在格的类别一致性先不校验（等认填跑顺再说——01 12-25 定）
+  }
+
   return { violations, hints, parsed: p };
 }
 
