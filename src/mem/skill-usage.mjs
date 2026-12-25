@@ -13,6 +13,7 @@
 // 第一版范围（01 定）：只出汇总表，不入库、不挂守护。「fsj 命令调用」那一类事件另由 fsj.mjs 入口埋点补充，不在这里。
 // 未覆盖：Mac 上两个人的会话记录不在本机，由调用方在输出里标明。
 import { createReadStream, existsSync, readdirSync, statSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -115,16 +116,22 @@ export function summarize(events, { now = Date.now(), windows = [7, 30], agent =
       c.total++;
       c.sessions.add(e.session_id);
       if (t > c.last) c.last = t;
+      c.daily[day] = (c.daily[day] || 0) + 1;
       for (const d of win) if (t >= now - d * 86400000) c.win[d]++;
     }
   }
   const rank = (a, b) => (b.win[win[0]] - a.win[win[0]]) || (b.total - a.total) || a.skill.localeCompare(b.skill);
   const daily = [...dailyMap.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([date, v]) => ({ date, loads: v.loads, sessions: v.sessions.size }));
+  const peopleObjects = [...people].sort().map((id) => {
+    const pe = events.filter((e) => (e.agent_id ?? null) === id);
+    const sess = new Set(pe.map((e) => e.session_id));
+    return { agent_id: id, loads: pe.length, sessions: sess.size };
+  });
   return {
     windows: win,
     pairs: [...byPair.values()].map((x) => ({ ...x, sessions: x.sessions.size })).sort((a, b) => rank(a, b) || String(a.agent_id).localeCompare(String(b.agent_id))),
     skills: [...bySkill.values()].map((x) => ({ ...x, sessions: x.sessions.size })).sort(rank),
-    people: [...people].sort(),
+    people: peopleObjects,
     daily,
   };
 }
@@ -144,7 +151,7 @@ export function collectSkillPool({ fsjRoot = 'D:/Item/fsj4', userHome = 'C:/User
     }
   }
   const pool = new Map(); // 技能名 → { where: [...], registered_at: ISO 日期, covered: 布尔 }
-  for (const { path: d, covered } of dirs) {
+  for (const { path: d, covered, gitRoot } of dirs) {
     let names;
     try { names = readdirSync(d, { withFileTypes: true }); } catch { continue; }
     for (const n of names) {
@@ -152,7 +159,15 @@ export function collectSkillPool({ fsjRoot = 'D:/Item/fsj4', userHome = 'C:/User
       const skillMd = join(d, n.name, 'SKILL.md');
       if (!existsSync(skillMd)) continue;
       let regDate = '';
-      try { regDate = statSync(skillMd).mtime.toISOString().slice(0, 10); } catch {}
+      // 登记日期优先取 git 首次提交时间（git checkout/rebase 会碰 mtime，不可靠——026 12-25 指出）
+      if (gitRoot) {
+        try {
+          const rel = skillMd.replace(/\\/g, '/').replace(gitRoot.replace(/\\/g, '/') + '/', '');
+          const out = execFileSync('git', ['-C', gitRoot, 'log', '--follow', '--diff-filter=A', '--format=%ad', '--date=short', '--', rel], { encoding: 'utf8', timeout: 5000 });
+          regDate = out.trim().split('\n').pop() || '';
+        } catch {}
+      }
+      if (!regDate) { try { regDate = statSync(skillMd).mtime.toISOString().slice(0, 10); } catch {} }
       const entry = pool.get(n.name);
       if (entry) {
         entry.where.push(d.replace(/\\/g, '/'));

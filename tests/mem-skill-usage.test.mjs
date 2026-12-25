@@ -94,7 +94,7 @@ test('summarize：近 7 天／近 30 天各算各的、上次使用取最新、�
   assert.equal(p('052', 'orca-cli').last, now - 1 * day, '上次使用取最新那条');
   assert.deepEqual([p(null, 'ego-browser').win[7], p('061', 'orca-cli').win[7]], [1, 1], '未归属的会话按空值归到一行');
   assert.equal(s.pairs[0].agent_id, '052', '近 7 天次数相同，按总计从多到少排——052 的 orca-cli 总计 3 次排第一');
-  assert.deepEqual(s.people, ['052', '061']);
+  assert.deepEqual(s.people.map((p) => p.agent_id), ['052', '061']);
   // 按技能跨人汇总
   assert.deepEqual([s.skills.find((x) => x.skill === 'orca-cli').total, s.skills.find((x) => x.skill === 'orca-cli').win[7]], [4, 2]);
   // 筛选

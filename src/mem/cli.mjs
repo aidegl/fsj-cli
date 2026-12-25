@@ -472,7 +472,7 @@ export async function run(rawArgs, { json = false } = {}) {
       .map(([skill, entry]) => ({ skill, where: entry.where, registered_at: entry.registered_at, covered: entry.covered, never: !usedAny.has(skill) })).sort((a, b) => a.skill.localeCompare(b.skill));
     const res = {
       ok: true, windows, files: scanned.files, bytes: scanned.bytes, unreadable: scanned.unreadable,
-      events: scanned.events.length, people: sum.people, uncovered: UNCOVERED, ms: Date.now() - t0,
+      events: scanned.events.length, people: sum.people, daily: sum.daily, uncovered: UNCOVERED, ms: Date.now() - t0,
       pairs_total: sum.pairs.length, pairs: sum.pairs.slice(0, limit), skills_total: sum.skills.length, skills: sum.skills.slice(0, limit),
       pool: { total: pool.size, zero_total: zero.length, zero: zero.slice(0, limit), never_used_total: zero.filter((z) => z.never).length },
     };
@@ -488,15 +488,25 @@ export async function run(rawArgs, { json = false } = {}) {
       head.push(`  ${pad('人', 6)}${pad('技能', wid)}${r.windows.map((d) => pad('近' + d + '天', 8)).join('')}${pad('会话', 6)}${pad('总计', 7)}上次使用`);
       if (!r.pairs.length) head.push('  （这个范围里没有记录）');
       for (const x of r.pairs) head.push(`  ${pad(x.agent_id ?? '未归属', 6)}${pad(x.skill, wid)}${r.windows.map((d) => pad(x.win[d], 8)).join('')}${pad(x.sessions ?? '-', 6)}${pad(x.total, 7)}${fmtT(x.last)}`);
+      // 按日序列（026 12-25：没有分母看不出趋势）
+      if (r.daily && r.daily.length) {
+        head.push('');
+        head.push(`按日（共 ${r.daily.length} 天有记录）`);
+        head.push(`  ${pad('日期', 12)}${pad('加载次数', 10)}${pad('会话数', 8)}`);
+        for (const d of r.daily) head.push(`  ${pad(d.date, 12)}${pad(d.loads, 10)}${pad(d.sessions, 8)}`);
+      }
       if (r.pool.total) {
         head.push('');
         head.push('口径说明：只算对话里显式调用了 Skill 工具的加载——照着说明文件直接读、或直接跑技能里的脚本，不算。');
-        head.push('零使用分三类（026 12-25 调整）：①主人不在覆盖范围（Mac 侧）；②登记不满 30 天（新技能还没到盯盘线）；③真零使用。**只有③才提清池申请**（东城定的线是满 30 天零使用才提）。');
+        head.push('零使用分三类（026 12-25 调整）：①主人不在覆盖范围（Mac 侧）；②登记不满 30 天（新技能还没到盯盘线）；③真零使用。只有③才提清池申请（东城定的线是满 30 天零使用才提）。');
         const eligible = r.pool.zero.filter((z) => { const age = Date.now() - Date.parse(z.registered_at); return !(Number.isFinite(age) && age < 30 * 86400000); });
         head.push(`零使用：技能池登记 ${r.pool.total} 个｜近 ${Math.max(...r.windows)} 天零加载 ${r.pool.zero_total} 个｜其中不满 30 天 ${r.pool.zero_total - eligible.length} 个（排除）｜真零使用 ${eligible.length} 个`);
         for (const z of eligible) head.push(`  ${z.skill}${z.never ? '（从没加载过）' : ''}  登记 ${z.registered_at || '?'}  登记在：${z.where.map((w) => w.replace(/^D:\/Item\/fsj4\/agents\/108\//, '据点 ').replace(/^D:\/Item\/fsj4\//, '组织库 ').replace(/^C:\/Users\/99739\//, '用户 ')).join('、')}`);
         if (eligible.length < r.pool.zero_total) head.push(`  （${r.pool.zero_total - eligible.length} 个不满 30 天已排除，不算零使用）`);
       }
+      // 未归属合计（026 12-25：表头单报一个）
+      const unassigned = r.pairs.filter((x) => !x.agent_id || x.agent_id === 'null');
+      if (unassigned.length) head.push(`\n未归属合计：${unassigned.length} 行（在 fsj-cli、社区仓等非据点目录下开的会话）`);
       return head.join('\n');
     });
     return;
