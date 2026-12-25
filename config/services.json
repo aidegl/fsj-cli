@@ -10,7 +10,9 @@
       "shortLabel": "A2A",
       "kind": "a2a_bridge",
       "agentId": "win-main",
-      "extraAgents": ["jingzong-01"],
+      "extraAgents": [
+        "jingzong-01"
+      ],
       "port": null,
       "pidFile": "D:/Item/fsj-run/a2a-bridge/win-main.pid",
       "logFile": "D:/Item/fsj-run/a2a-bridge/win-main.log",
@@ -31,7 +33,10 @@
       "httpCheckPath": "/",
       "logFile": "D:/Item/dongcheng-ai-community/logs/dac-web.log",
       "startCmd": "cmd",
-      "startArgs": ["/c", "D:\\Item\\dongcheng-ai-community\\scripts\\dac-web-bg.cmd"],
+      "startArgs": [
+        "/c",
+        "D:\\Item\\dongcheng-ai-community\\scripts\\dac-web-bg.cmd"
+      ],
       "cwd": "D:/Item/dongcheng-ai-community/apps/web",
       "autoRestart": true,
       "description": "Next.js 生产前端（常驻自愈，本机 :3000 / 公网 donggeliaoai.com；旧域名 100000whys.cn 已弃用）"
@@ -46,7 +51,10 @@
       "httpCheckPath": "/api/v1/hello",
       "logFile": "D:/Item/dongcheng-ai-community/logs/dac-server.log",
       "startCmd": "cmd",
-      "startArgs": ["/c", "D:\\Item\\dongcheng-ai-community\\scripts\\dac-server-bg.cmd"],
+      "startArgs": [
+        "/c",
+        "D:\\Item\\dongcheng-ai-community\\scripts\\dac-server-bg.cmd"
+      ],
       "cwd": "D:/Item/dongcheng-ai-community",
       "autoRestart": true,
       "description": "Fastify 业务与 SQLite 账本后端（常驻自愈，:8790）。管理员与队内名单不配在这里——守护不传台账里的 env；真配置源是 D:/Item/dongcheng-ai-community/.env 的 DAC_ADMIN_USERNOS / DAC_TEAM_USERNOS，改后 fsj svc restart dac-api 生效"
@@ -82,7 +90,9 @@
       "cmdMatch": "startup-ego-browser-service",
       "logFile": "D:/Item/fsj-run/svc/ego-browser.log",
       "startCmd": "C:/Users/99739/AppData/Local/Citro Labs/ego lite/Application/ego.exe",
-      "startArgs": ["--startup-ego-browser-service"],
+      "startArgs": [
+        "--startup-ego-browser-service"
+      ],
       "cwd": "C:/Users/99739/AppData/Local/Citro Labs/ego lite/Application",
       "autoRestart": false,
       "optional": false,
@@ -117,10 +127,14 @@
       "port": 11434,
       "httpCheckPath": "/api/version",
       "logFile": "D:/Item/fsj-run/svc/ollama.log",
-      "fallbackLogFiles": ["C:/Users/99739/AppData/Local/Ollama/server.log"],
+      "fallbackLogFiles": [
+        "C:/Users/99739/AppData/Local/Ollama/server.log"
+      ],
       "redirectLog": true,
       "startCmd": "C:/Users/99739/AppData/Local/Programs/Ollama/ollama.exe",
-      "startArgs": ["serve"],
+      "startArgs": [
+        "serve"
+      ],
       "cwd": "C:/Users/99739/AppData/Local/Programs/Ollama",
       "autoRestart": false,
       "optional": true,
@@ -150,7 +164,10 @@
       "optional": true,
       "sub": {
         "dbPath": "D:/Item/fsj4/agents/108/052·xiaofeng/workspace/memory/memory.db",
-        "exclude": ["project", "memory-backup-murongfeng"],
+        "exclude": [
+          "project",
+          "memory-backup-murongfeng"
+        ],
         "debounceMs": 45000
       },
       "description": "052 一人试点的本机潜意识后台：只读工作区文档提炼经验，开新活时递 ≤3 条提醒；本机模型用完即卸显存；按需启停，未启亮灰灯不报红"
@@ -178,7 +195,10 @@
       "optional": true,
       "sub": {
         "dbPath": "D:/Item/fsj4/agents/108/061·linghushuang/workspace/memory/memory.db",
-        "exclude": ["portraits", ".state"],
+        "exclude": [
+          "portraits",
+          ".state"
+        ],
         "debounceMs": 45000
       },
       "description": "061 正式试点的本机潜意识后台：只读工作区文档提炼经验，开新活时递 ≤3 条提醒；本机模型用完即卸显存；按需启停，未启亮灰灯不报红。exclude 12-15 更新：061 据点已瘦身归档（mj-characters/xiuxian-shouhuling/hud-v3-avatars 等全入 workspace/archive，由 DEFAULT_SUB_EXCLUDES 的 archive 整体排除），新活档 xianxia-cast 为 md 活档不排除；portraits（一级图片目录）与 tools/web-midjourney/.state 保留。【12-18 更正：01 定 061 提醒门槛先不挡（应按 0 分），但该阈值是在递出提醒的钩子进程里读环境变量，守护不传本台账的 env 字段——所以不能配在这里；此前写过一条 env 已删除（无效配置）。061 的阈值 0 目前尚未落地，候令后改代码让阈值读台账，或在 061 据点钩子里带环境变量】"
@@ -254,6 +274,18 @@
       "port": 5432,
       "autoRestart": false,
       "description": "社区站 PostgreSQL 18.7，跑在 Mac（192.168.3.16）的 Docker 容器 dac-pg 里，数据在宿主卷 ~/dac-pg/data，自愈由 Docker 的 restart unless-stopped 承担。守护只验活：不通就亮红灯报警，不负责启停（启停在 Mac 上做）。真正的缺口是 Docker Desktop 本身退出——它退了这里会红（046 12-25 报）"
+    },
+    {
+      "id": "mem-backup",
+      "label": "记忆库每日备份",
+      "shortLabel": "MBK",
+      "autoRestart": false,
+      "optional": true,
+      "description": "记忆库每日备份（052 12-25，01 批）：Windows 计划任务 FSJ-MemBackup-Daily 每天 03:30 跑 fsj mem backup --all，把 memAgents 里全部人的记忆库一致性快照到 D:/Item/fsj-run/backup/memory，每人留最近 7 份。这条只在备份跑的几秒内有进程，平时亮灰灯属正常；失败看任务结果码和 membackup-daily.log",
+      "kind": "process_service",
+      "processName": "node.exe",
+      "cmdMatch": "mem backup --all",
+      "logFile": "D:/Item/fsj-run/backup/membackup-daily.log"
     }
   ],
   "memAgents": [
@@ -263,7 +295,12 @@
       "role": "全员协作总调",
       "dbPath": "D:/Item/fsj4/agents/108/001·jingjingzong/workspace/memory/memory.db",
       "avatar": "assets/avatars/001.png",
-      "capabilities": ["全员调度", "用人验收", "边界校准", "化学反应"],
+      "capabilities": [
+        "全员调度",
+        "用人验收",
+        "边界校准",
+        "化学反应"
+      ],
       "boundary": "统筹派工与质量验收，懂每人擅长边界，不越位替专员干活"
     },
     {
@@ -272,7 +309,12 @@
       "role": "元规则与世界树守门",
       "dbPath": "D:/Item/fsj4/agents/108/004·gongsunrui/workspace/memory/memory.db",
       "avatar": "assets/avatars/004.png",
-      "capabilities": ["元规则起草", "格物控熵", "12维世界树", "战略谋局"],
+      "capabilities": [
+        "元规则起草",
+        "格物控熵",
+        "12维世界树",
+        "战略谋局"
+      ],
       "boundary": "专司底层架构、格物控熵与元规则起草；只立规不代执，L1 定案归东城"
     },
     {
@@ -281,7 +323,12 @@
       "role": "技术总监",
       "dbPath": "D:/Item/fsj4/agents/108/052·xiaofeng/workspace/memory/memory.db",
       "avatar": "assets/avatars/052.png",
-      "capabilities": ["全栈工程", "系统守护", "CLI基建", "架构落地"],
+      "capabilities": [
+        "全栈工程",
+        "系统守护",
+        "CLI基建",
+        "架构落地"
+      ],
       "boundary": "主理 fsj-cli、社区站点与进程守护研发及上线门禁，不动理念定案与他户私库"
     },
     {
@@ -291,7 +338,12 @@
       "dbPath": "D:/Item/fsj4/agents/108/061·linghushuang/workspace/memory/memory.db",
       "reminderThreshold": 0,
       "avatar": "assets/avatars/061.png",
-      "capabilities": ["视觉审美", "Figma精排", "动画生成", "3D场景"],
+      "capabilities": [
+        "视觉审美",
+        "Figma精排",
+        "动画生成",
+        "3D场景"
+      ],
       "boundary": "负责高审美视觉、动效与 3D 场景包产出，社区代码仓库只读不越界改站点"
     }
   ]

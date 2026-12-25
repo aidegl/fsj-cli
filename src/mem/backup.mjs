@@ -12,6 +12,12 @@ import { join, resolve } from 'node:path';
 export const DEFAULT_BACKUP_DIR = 'D:/Item/fsj-run/backup/memory';
 export const DEFAULT_KEEP = 7;
 const SAFE_ID = /^[a-z0-9_-]{1,32}$/;
+/** 三类行数核对的表清单（01 12-24 口径：经验／提醒／过门日志，与原库一致才算数） */
+const USAGE_COUNTS = [
+  ['subconscious_insights', '经验'],
+  ['subconscious_reminders', '提醒'],
+  ['subconscious_gate_log', '过门日志'],
+];
 
 /** 文件名用的时间戳：YYYYMMDD-HHMM（本地时间） */
 export function stampOf(now = new Date()) {
@@ -57,8 +63,14 @@ export function backupMemDb({ dbPath, backupDir = DEFAULT_BACKUP_DIR, agentId = 
   if (existsSync(file)) unlinkSync(file); // 同一分钟重复跑：覆盖这一份
 
   const ro = new DatabaseSync(src, { readOnly: true });
+  let srcCounts = null;
   try {
     ro.exec(`VACUUM INTO '${file.replace(/\\/g, '/').replace(/'/g, "''")}'`);
+    // 三类行数（经验／提醒／过门日志）在备份时点读取——01 口径：与备份库一致才算数
+    srcCounts = {};
+    for (const [t] of USAGE_COUNTS) {
+      try { srcCounts[t] = ro.prepare(`SELECT COUNT(*) AS c FROM ${t}`).get().c; } catch { srcCounts[t] = null; }
+    }
   } finally {
     ro.close();
   }
@@ -66,10 +78,27 @@ export function backupMemDb({ dbPath, backupDir = DEFAULT_BACKUP_DIR, agentId = 
   // 完整性检查：坏的备份不如没有
   const chk = new DatabaseSync(file, { readOnly: true });
   let integrity = '';
-  try { integrity = String(chk.prepare('PRAGMA integrity_check').get().integrity_check); } finally { chk.close(); }
+  let bakCounts = {};
+  try {
+    integrity = String(chk.prepare('PRAGMA integrity_check').get().integrity_check);
+    for (const [t] of USAGE_COUNTS) {
+      try { bakCounts[t] = chk.prepare(`SELECT COUNT(*) AS c FROM ${t}`).get().c; } catch { bakCounts[t] = null; }
+    }
+  } finally {
+    chk.close();
+  }
   if (integrity !== 'ok') {
     unlinkSync(file);
     throw new Error(`备份完整性检查没过（${integrity}），已删除这份备份：${file}`);
+  }
+  // 行数核对：备份比源少＝丢行（截断/漏了），删这份备份并报错；备份比源多不可能（VACUUM INTO 是时点快照）
+  if (srcCounts && bakCounts) {
+    for (const [t, label] of USAGE_COUNTS) {
+      if (srcCounts[t] !== null && bakCounts[t] !== null && bakCounts[t] < srcCounts[t]) {
+        unlinkSync(file);
+        throw new Error(`${label}行数核对异常：源 ${srcCounts[t]}、备份 ${bakCounts[t]}——备份丢行，已删除这份备份：${file}`);
+      }
+    }
   }
 
   // 只留最新 keep 份（含刚做的这份）；只动「这个人、这个命名格式」的文件
@@ -81,5 +110,5 @@ export function backupMemDb({ dbPath, backupDir = DEFAULT_BACKUP_DIR, agentId = 
     unlinkSync(join(dir, f));
     removed.push(f);
   }
-  return { ok: true, agentId: id, file, sizeBytes: statSync(file).size, kept: Math.min(mine.length, n), removed };
+  return { ok: true, agentId: id, file, sizeBytes: statSync(file).size, kept: Math.min(mine.length, n), removed, row_counts: { source: srcCounts, backup: bakCounts } };
 }
