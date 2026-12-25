@@ -422,7 +422,24 @@ export async function run(rawArgs, { json = false } = {}) {
   if (sub === 'backup') {
     // 记忆库备份（052 12-24）：一致性快照到备份目录，按人保留最近 N 份。源库只读，不写一个字节。
     //   默认备当前目录找到的库（--db 可指别处）；归属读库里的登记（--agent 可覆盖）。
+    //   --all：备服务清单 memAgents 里全部人的库（每日定时任务用，01 12-25 批）。
     const { backupMemDb, DEFAULT_BACKUP_DIR, DEFAULT_KEEP } = await import('./backup.mjs');
+    if (flags.all) {
+      const mgr = await import('../svc/manager.mjs');
+      const cfg = mgr.loadServicesConfig(flags.config ? resolve(String(flags.config)) : null);
+      const list = (cfg.memAgents || []).filter((a) => a.dbPath);
+      if (!list.length) throw new Error('服务清单 memAgents 里没有任何库可备');
+      const results = [];
+      for (const a of list) {
+        try {
+          results.push(backupMemDb({ dbPath: a.dbPath, backupDir: flags['out-dir'] ? resolve(String(flags['out-dir'])) : DEFAULT_BACKUP_DIR, agentId: a.id, keep: flags.keep !== undefined ? Number(flags.keep) : DEFAULT_KEEP }));
+        } catch (e) { results.push({ ok: false, agentId: a.id, error: String((e && e.message) || e) }); }
+      }
+      const okAll = results.every((x) => x.ok);
+      emit({ ok: okAll, results }, (r) => r.results.map((x) => x.ok ? `✓ ${x.agentId} → ${x.file}（${(x.sizeBytes / 1024).toFixed(0)} KB），保留 ${x.kept} 份` : `✘ ${x.agentId}：${x.error}`).join('\n'));
+      if (!okAll) process.exitCode = 1;
+      return;
+    }
     const res = backupMemDb({
       dbPath: needDb(flags),
       backupDir: flags['out-dir'] ? resolve(String(flags['out-dir'])) : DEFAULT_BACKUP_DIR,
