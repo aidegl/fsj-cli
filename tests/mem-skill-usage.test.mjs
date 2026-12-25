@@ -114,7 +114,10 @@ test('collectSkillPool：只收带 SKILL.md 的技能目录，并记下它登记
     mkdirSync(join(root, 'home', '.claude', 'skills', 'no-skill-md'), { recursive: true }); // 没有 SKILL.md：不算技能
     const pool = collectSkillPool({ fsjRoot: join(root, 'fsj4'), userHome: join(root, 'home') });
     assert.deepEqual([...pool.keys()].sort(), ['ego-browser', 'org-skill']);
-    assert.equal(pool.get('ego-browser').length, 2, '同一个技能登记在两处都记下');
+    const eb = pool.get('ego-browser');
+    assert.equal(eb.where.length, 2, '同一个技能登记在两处都记下');
+    assert.equal(eb.covered, true, '本机登记的覆盖 = true');
+    assert.equal(typeof eb.registered_at, 'string', '有登记日期');
   } finally {
     cleanupDir(root);
   }
