@@ -199,6 +199,72 @@ export function checkText(text, ctx) {
   if (isNew && lower !== 'doc-map.md' && home && UUID_RE.test(home.rowid) && fileLimit > 0 && homeCount != null && homeCount > fileLimit)
     bad('file_limit', `这份新文档所在的据点「${home.name}」现有 ${homeCount} 个文件，超过 ${fileLimit} 条线：先把老项目归档（挪进 workspace/archive/）、更新 workspace/doc-map.md，再新建文档`);
 
+  // ---------- 认格字段校验（079 定稿 v1，东城 12-25 批；有字段则校验、无字段不报错——等认填铺开后过两周改必填） ----------
+  const gridKey = firstKey('grid');
+  const parentKey = firstKey('parent_grid');
+  const gridDefKey = firstKey('grid_def');
+  const reviewerKey = firstKey('reviewer');
+  const zhengshenKey = firstKey('zhengshen');
+
+  // 合法格值段（079 定稿 §7：预定义格＋自定义格段；落到未列段 → 停止自配、报东城开新段）
+  const GRID_RANGES = [
+    [9991, 10000], // 必读池
+    [9960, 9960],  // 组织格总锚
+    [9921, 9929],  // 项目段
+    [8901, 8999],  // 两位角色格
+    [8600, 8899],  // 三位角色（100–399）
+    [8500, 8599],  // 三位角色（400–499）
+    [7951, 7999],  // 域自定义
+    [7901, 7950],  // 个人自定义
+  ];
+  const PREDEF_GRIDS = [
+    [9991, 10000], // 必读
+    [9960, 9960],  // 组织格总锚
+    [9921, 9929],  // 项目段
+    [8901, 8999],  // 角色格
+  ];
+  const gridInRange = (n, ranges) => ranges.some(([lo, hi]) => n >= lo && n <= hi);
+
+  let gridVal = null;
+  if (gridKey) {
+    const raw = String(gridKey.value ?? '').trim();
+    gridVal = Number(raw);
+    if (!raw || !Number.isInteger(gridVal) || gridVal <= 0)
+      bad('bad_grid', `grid「${raw.slice(0, 20)}」不是正整数——格值要写数字（如 9960、8979、7960）`, gridKey.lineNo);
+    else if (!gridInRange(gridVal, GRID_RANGES))
+      bad('bad_grid_range', `grid ${gridVal} 不在任何合法段内（合法段：9991–10000 必读／9960 组织锚／9921–9929 项目／8901–8999 角色／8600–8899 三位角色／7951–7999 域自定义／7901–7950 个人自定义）`, gridKey.lineNo);
+  }
+
+  if (parentKey) {
+    const raw = String(parentKey.value ?? '').trim();
+    const pv = Number(raw);
+    if (!raw || !Number.isInteger(pv) || pv <= 0)
+      bad('bad_parent_grid', `parent_grid「${raw.slice(0, 20)}」不是正整数——父格值要写数字`, parentKey.lineNo);
+    else if (!gridInRange(pv, GRID_RANGES))
+      bad('bad_parent_grid_range', `parent_grid ${pv} 不在任何合法段内`, parentKey.lineNo);
+    else if (gridVal !== null && gridVal > pv)
+      bad('parent_violation', `子格 ${gridVal} 高于父格 ${pv}——父子规则：子格权重不高于父格`, parentKey.lineNo);
+  }
+
+  if (gridDefKey) {
+    const raw = String(gridDefKey.value ?? '').trim();
+    if (!raw) bad('empty_grid_def', 'grid_def 是空的——自定义格要写一句含义', gridDefKey.lineNo);
+    else if (gridVal !== null && gridInRange(gridVal, PREDEF_GRIDS))
+      bad('grid_def_on_predefined', `grid ${gridVal} 是预定义格（含义已定），不许另写 grid_def——自定义格才需要写含义`, gridDefKey.lineNo);
+  }
+
+  if (reviewerKey) {
+    const raw = String(reviewerKey.value ?? '').trim();
+    if (!raw) bad('empty_reviewer', 'reviewer 是空的——写审核人（域默认审核人或自定义）', reviewerKey.lineNo);
+  }
+
+  if (zhengshenKey) {
+    const raw = String(zhengshenKey.value ?? '').trim();
+    if (!raw) bad('empty_zhengshen', 'zhengshen 是空的——写正身位置（Notion 链接或文件路径）', zhengshenKey.lineNo);
+    else if (!/^(https?:\/\/|\/|D:\/|\.\/|\[\[)/.test(raw))
+      bad('bad_zhengshen', `zhengshen「${raw.slice(0, 40)}」不像链接或路径——写 Notion URL、文件路径或 wikilink`, zhengshenKey.lineNo);
+  }
+
   return { violations, hints, parsed: p };
 }
 
