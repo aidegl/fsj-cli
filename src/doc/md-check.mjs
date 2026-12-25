@@ -231,7 +231,7 @@ export function checkText(text, ctx) {
     if (!raw || !Number.isInteger(gridVal) || gridVal <= 0)
       bad('bad_grid', `grid「${raw.slice(0, 20)}」不是正整数——格值要写数字（如 9960、8979、7960）`, gridKey.lineNo);
     else if (!gridInRange(gridVal, GRID_RANGES))
-      bad('bad_grid_range', `grid ${gridVal} 不在任何合法段内（合法段：9991–10000 必读／9960 组织锚／9921–9929 项目／8901–8999 角色／8100–8899 三位角色（按算式每百降一百段）／7951–7999 域自定义／7901–7950 个人自定义）`, gridKey.lineNo);
+      bad('bad_grid_range', `grid ${gridVal} 不在任何合法段内（合法段：9991–10000 必读／9960 组织锚／9921–9929 项目／8901–8999 角色／三位角色按现有角色号经算式映射（8900−100×⌊角色号÷100⌋＋余数）／7951–7999 域自定义／7901–7950 个人自定义）`, gridKey.lineNo);
   }
 
   if (parentKey) {
