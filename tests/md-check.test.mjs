@@ -315,14 +315,14 @@ test('据点身份号没定（如 038 写着 TBD）：这个据点的文件整�
   assert.equal(readFileSync(p('agents/108/038·yue/workspace/log.md'), 'utf8'), '没有头的日志\n');
 });
 
-test('时间不造假：声明的创建日期比本仓库首次提交还早（迁入旧档）就不乱填、单列出来；缺的 utime 按真实提交分钟补', () => {
+test('迁入旧档：声明的创建日期早于首次入库 → 一律改成首次入库的北京时间分钟（12-25 01 定的口径，原日期留对照表不留在文档头）', () => {
   mk('shared/old-doc.md', `---\nuser_rowid: ${A}\nctime: 2020-01-02\naliases: [迁入旧档]\n---\n正文\n`);
   commit('迁入旧档', '2026-05-06T08:20:10+08:00');
   const m = fixAll({ cwd: repo, targets: ['shared/old-doc.md'], rosterPath, apply: false });
   const e = m.entries[0];
-  assert.ok(e.after_header.includes('ctime: 2020-01-02\n'), e.after_header);
+  assert.ok(e.after_header.includes('ctime: 2026-05-06 08:20\n'), e.after_header);
   assert.ok(e.after_header.includes('utime: 2026-05-06 08:20'), e.after_header);
-  assert.ok(m.manual[0].notes.some(n => n.includes('比本仓库第一次提交') && n.includes('不乱填')), JSON.stringify(m.manual));
+  assert.ok(!m.manual[0] || !m.manual[0].notes.some(n => n.includes('不乱填')), JSON.stringify(m.manual));
 });
 
 test('aliases 只有英文名时从一级标题补一个中文名，原有的保留、正文一字不动；正文一级标题也没中文的留给人', () => {
@@ -480,7 +480,7 @@ test('已跟踪文件创建时间写晚：逐份 --follow 查首次入库并提�
   commit('创建时间改回');
 });
 
-test('改过名的文件：跟着旧名查首次入库（相似度 90% 以上才算同一份）', () => {
+test('改过名的文件：跟着旧名查首次入库（默认相似度，搬家顺带改内容也认得出）', () => {
   const pastMs = Date.now() - 3600e3; const first = BJ(pastMs);
   const past = new Date(pastMs + 8 * 3600e3).toISOString().slice(0, 19) + '+08:00';
   mk('shared/renamed-origin.md', HEAD('2026-01-01 08:00', '2026-01-01 08:00') + '改名实验：这一行是这份文件独有的正文。\n');
@@ -546,4 +546,25 @@ test('提交前钩子实跑：过了 12-21，创建时间晚于首次进 git 的
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
   assert.equal(git(['log', '-1', '--format=%s']).trim(), '创建时间改回后提交');
   assert.equal(installHook(repo, { uninstall: true }).removed, true);
+});
+
+test('ctime 补值一律用逐份 --follow 的首次入库：改名又搬目录、提交人 UTC 时区，都给首次入库的北京时间分钟', () => {
+  // 模拟 36 目录搬迁：旧路径入库（UTC 时区提交人）→ 整目录改名到新路径（内容也改过）
+  const pastMs = Date.now() - 3600e3; const first = BJ(pastMs);
+  const pastIso = new Date(pastMs).toISOString().slice(0, 19) + '+00:00'; // UTC 作者：钟面就是 UTC // 刻意 UTC 时区
+  mkdirSync(join(repo, 'agents/108/36/003·bing'), { recursive: true });
+  mk('agents/108/36/003·bing/workspace/moved-doc.md', `---\nuser_rowid: ${A}\nctime: 2026-01-01\nutime: 2026-01-01\naliases: [搬迁实验]\n---\n\n搬迁实验：这份文档独有的正文。\n`);
+  commit('UTC 作者在旧目录入库', pastIso);
+  mkdirSync(join(repo, 'agents/108/003·bing/workspace'), { recursive: true });
+  git(['mv', 'agents/108/36/003·bing/workspace/moved-doc.md', 'agents/108/003·bing/workspace/moved-doc.md']);
+  commit('纯改名入库');
+  mk('agents/108/003·bing/workspace/moved-doc.md', `---\nuser_rowid: ${A}\nctime: 2026-01-01\nutime: 2026-01-01\naliases: [搬迁实验]\n---\n\n搬迁实验：这份文档独有的正文，搬家后另一次提交改了一句。\n`);
+  commit('搬家后改内容');
+  // ctime 只写了日期 → 应补成首次入库的北京时间分钟（不是粗筛的串线值，也不是 UTC 钟点）
+  const m = fixAll({ cwd: repo, targets: ['agents/108/003·bing/workspace/moved-doc.md'], rosterPath, apply: false });
+  const e = m.entries[0];
+  assert.ok(e, JSON.stringify(m));
+  assert.ok(e.after_header.includes(`ctime: ${first}\n`), e.after_header);
+  const note = (e.manual || []).join('') + JSON.stringify(e.edits);
+  assert.ok(!e.after_header.includes('2026-01-01'), e.after_header);
 });

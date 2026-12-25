@@ -491,9 +491,9 @@ export function collect({ cwd = process.cwd(), staged = false, targets = [], rep
 }
 
 // 一次读完全仓提交史：每个文件名 -> 提交分钟（北京时间，旧→新），改名跟着走
-function historyTimes(repoRoot, renameMin = null) {
-  // renameMin：认改名的相似度门槛（如 '90%'）；不给就用 git 默认的 50%
-  const r = gitRun(repoRoot, ['-c', 'core.quotepath=false', 'log', '--reverse', '--name-status', '-M' + (renameMin || ''), '--format=COMMIT%x09%aI']);
+function historyTimes(repoRoot, renameMin = null, { onlyA = false } = {}) {
+  // renameMin：认改名的相似度门槛（如 '90%'）；不给就用 git 默认的 50%。onlyA：只记新增（查首次入库用）
+  const r = gitRun(repoRoot, ['-c', 'core.quotepath=false', 'log', '--reverse', '--name-status', '-M' + (renameMin || ''), ...(onlyA ? ['--diff-filter=A'] : []), '--format=COMMIT%x09%aI']);
   if (r.status !== 0) throw new Error('git log 跑不了：' + r.stderr.toString().trim());
   const first = new Map(); const last = new Map(); const renameTo = new Map();
   let t = null;
@@ -537,7 +537,8 @@ export function checkAll({ cwd = process.cwd(), staged = false, targets = [], ro
   const nowText = nowBj(); // 整轮检查用同一个「现在」，免得跨过整分时前后文件标准不一
   // 已跟踪文件才查「创建时间晚于首次进 git」：份数少逐份精查（--follow，每份一次 git），份数多先一趟粗筛
   const histFiles = repoRoot ? files.filter(f => f.status === 'M' && (f.repo || repoRoot) === repoRoot) : [];
-  const firstOf = histFiles.length ? (histFiles.length > 4 ? historyFirst(repoRoot) : followFirst(repoRoot)) : null;
+  // 提交那一刻 accuracy 优先：60 份以内都逐份精查，超大范围才退粗筛
+  const firstOf = histFiles.length ? (histFiles.length > 60 ? historyFirst(repoRoot) : followFirst(repoRoot)) : null;
   for (const f of files) {
     const repo = f.repo || repoRoot;
     let text;
@@ -638,27 +639,45 @@ export const LATE_CTIME_BLOCK_FROM = process.env.FSJ_LATE_CTIME_BLOCK_FROM || '2
 const WRITE_TOLERANCE_MS = 60000;
 // 文档头里的「YYYY-MM-DD HH:mm」换成时间戳（北京时间）
 const bjMs = (minuteText) => Date.parse(minuteText + ':00+08:00');
-// 逐份 --follow 查第一次进 git 的分钟（跟着改名和复制走，最准；每份一次 git 进程，约 0.3 秒）
+// 逐份 --follow 查第一次进 git 的分钟（取全部提交里最早一条＝首次入库；跟着改名搬目录走，最准；每份一次 git 进程，约 0.3 秒）
 function followFirst(repoRoot) {
   const cache = new Map();
   return (rel) => {
     if (!cache.has(rel)) {
-      let best = '';
-      // 相似度门槛抬到 90%：几十份长得差不多的模板文档之间，别让 git 把这份认成另一份的改名件
-      const r = gitRun(repoRoot, ['-c', 'core.quotepath=false', 'log', '--follow', '-M90%', '--format=%aI', '--', rel]);
-      for (const line of (r.status === 0 ? r.stdout.toString('utf8') : '').split('\n')) {
-        const d = new Date(line.trim()); if (isNaN(d)) continue;
-        const m = bjMinute(d.getTime()); if (!best || m < best) best = m;
-      }
-      cache.set(rel, best);
+      let first = "";
+      const r = gitRun(repoRoot, ["-c", "core.quotepath=false", "log", "--follow", "--name-status", "--format=COMMIT%x09%aI", "--", rel]);
+      if (r.status === 0) first = firstCommitTime(r.stdout.toString("utf8"), rel);
+      cache.set(rel, first);
     }
     return cache.get(rel);
   };
 }
+// 从 --follow --name-status 的输出里找「沿改名链回溯到的第一次新增」那笔提交的时间（北京时间到分）。
+// 从最新往旧走：改名（R）就把 current 换成旧路径继续回溯，遇到新增（A）就是首次入库；删除（D）断链为止。
+// 不取「全部提交里最早一条」——默认相似度下小模板文件会误链到更早的别人（12-25 实测：notes-date 被链到初始提交）。
+function firstCommitTime(logText, rel) {
+  const lines = logText.split("\n");
+  let cur = rel;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.startsWith("COMMIT\t")) continue;
+    const iso = line.slice(7).trim();
+    for (let j = i + 1; j < lines.length && !lines[j].startsWith("COMMIT"); j++) {
+      const parts = lines[j].split("\t"); if (!parts[0] || !parts[0].trim()) continue;
+      const st = parts[0][0];
+      const dest = (st === "R" || st === "C") ? parts[2] : parts[1];
+      if (dest !== cur) continue;
+      if (st === "A" || st === "C") { const d = new Date(iso); return isNaN(d) ? "" : bjMinute(d.getTime()); }
+      if (st === "D") return "";
+      if (st === "R") { cur = parts[1]; break; }
+    }
+  }
+  return "";
+}
 // 一趟读完全仓提交史查第一次进 git 的分钟（快，约 1 秒；对大改过的文件可能查晚，只会少报不会冤枉）
 function historyFirst(repoRoot) {
-  // 相似度门槛同样抬到 90%，跟逐份 --follow 一条口径：几十份长得差不多的模板文档之间别认错来历
-  const times = historyTimes(repoRoot, '90%');
+  // 兜底：整仓一趟的粗筛（只在改动文件超过 60 份时用）；它认不出跨目录搬迁，只会把首次入库查晚——宁少报不冤枉
+  const times = historyTimes(repoRoot);
   return (rel) => times(rel)[0] || '';
 }
 
@@ -743,8 +762,11 @@ export function planFix({ text, rel, abs, home, roster, gitTimes = null, fileTim
   }
   if (!uk && !ok && rowid) { add.push(`user_rowid: ${rowid}`); edits.push({ kind: 'identity', key: 'user_rowid', before: '(缺)', after: rowid, why: 'missing' }); }
 
-  // ② 时间：只认 Git 真实提交分钟（暂存模式用文件真实时间）；查不到的不编
+  // ② 时间：只认 Git 真实提交分钟（暂存模式用文件真实时间）；查不到的不编。
+  // ctime 的证据一律用逐份 --follow 的首次入库（12-25 01 定死的口径）：整仓一趟的粗筛会在
+  // 几百份同名模板之间串线、也会漏跨目录搬迁，只配当兜底
   const pool = gitTimes || [];
+  const fc0 = trackedRel && firstCommitOf ? firstCommitOf(trackedRel) : '';
   const first = pool[0] || ''; const last = pool[pool.length - 1] || '';
   const ck = firstKey('ctime'); const ukk = firstKey('utime');
   const normTime = (name, k) => {
@@ -762,6 +784,7 @@ export function planFix({ text, rel, abs, home, roster, gitTimes = null, fileTim
     }
     if (loose && loose.date) {
       if (name === 'ctime') {
+        if (fc0) return { text: fc0, why: 'date' };
         const onDate = pool.find(x => x.startsWith(loose.date));
         if (onDate) return { text: onDate, why: 'date' };
         if (!first || loose.date > last.slice(0, 10)) return { check: `ctime 只写了日期「${loose.date}」，比本仓库最后一次提交（${last || '查不到'}）还晚，对不上，请本人核对后写成「YYYY-MM-DD HH:mm」`, code: 'bad_ctime' };
@@ -771,14 +794,14 @@ export function planFix({ text, rel, abs, home, roster, gitTimes = null, fileTim
       if (last && loose.date <= last.slice(0, 10)) return { text: last, why: 'date' };
       return { check: `utime 只写了日期「${loose.date}」，比本仓库最后一次提交（${last || '查不到'}）还晚，对不上，请本人核对后写成「YYYY-MM-DD HH:mm」`, code: 'bad_utime' };
     }
-    const t = first ? (name === 'ctime' ? first : last) : fileTimes ? (name === 'ctime' ? fileTimes.birth : fileTimes.mtime) : '';
+    const t = name === 'ctime' && fc0 ? fc0 : first ? (name === 'ctime' ? first : last) : fileTimes ? (name === 'ctime' ? fileTimes.birth : fileTimes.mtime) : '';
     if (!t) return { check: `补不了 ${name}（查不到提交记录），请本人补`, code: 'missing_' + name };
     return { text: t, why: raw ? 'unparsed' : 'missing' };
   };
   // 写到未来的时间怎么改回真实时间：utime 改成现在（改文档头本身就是一次修改）；ctime 只认查得到的更早真实时间（暂存模式看文件创建时间，否则看 Git 首次提交），查不到就留给本人
   const fixFuture = (name, raw) => {
     if (name === 'utime') return { text: nowText, why: 'future' };
-    const ev = [first, fileTimes ? fileTimes.birth : ''].filter(x => x && x <= nowText).sort()[0];
+    const ev = [fc0, first, fileTimes ? fileTimes.birth : ''].filter(x => x && x <= nowText).sort()[0];
     if (ev) return { text: ev, why: 'future' };
     return { check: `ctime 写着「${String(raw).slice(0, 40)}」，比现在（${nowText}）还晚，又查不到这份文件更早的真实时间，请本人核对后改成当前时刻或更早`, code: 'future_ctime' };
   };
