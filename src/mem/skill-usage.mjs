@@ -139,15 +139,15 @@ export function summarize(events, { now = Date.now(), windows = [7, 30], agent =
 /** 技能池：各处登记的技能目录名（组织库、各人据点、用户全局）。带登记日期和覆盖范围（026 12-25 调整） */
 export function collectSkillPool({ fsjRoot = 'D:/Item/fsj4', userHome = 'C:/Users/99739' } = {}) {
   const dirs = [
-    { path: join(fsjRoot, '.claude', 'skills'), covered: true },
-    { path: join(userHome, '.claude', 'skills'), covered: true },
-    { path: join(userHome, '.agents', 'skills'), covered: true },
+    { path: join(fsjRoot, '.claude', 'skills'), covered: true, gitRoot: fsjRoot },
+    { path: join(userHome, '.claude', 'skills'), covered: true, gitRoot: null },
+    { path: join(userHome, '.agents', 'skills'), covered: true, gitRoot: null },
   ];
   const agentsDir = join(fsjRoot, 'agents', '108');
   if (existsSync(agentsDir)) {
     for (const a of readdirSync(agentsDir)) {
       const p = join(agentsDir, a, '.claude', 'skills');
-      if (existsSync(p)) dirs.push({ path: p, covered: true });
+      if (existsSync(p)) dirs.push({ path: p, covered: true, gitRoot: fsjRoot });
     }
   }
   const pool = new Map(); // 技能名 → { where: [...], registered_at: ISO 日期, covered: 布尔 }
