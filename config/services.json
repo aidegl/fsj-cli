@@ -225,6 +225,27 @@
       "description": "技能白名单守护巡检（台账㊰，01 派 12-17）：每 10 分钟扫白名单登记的全部技能落点（用户全局/组织级/.agents/.hermes 等 user_extra_dirs 各组，实际组数以 global-skills-allowlist.json 为准），白名单外技能（含 chatcut- 前缀）报警入 skills-gate.log 与 skills-gate-state.json——ChatCut 12-17 装 26 技能挡全队一小时之防复发。状态文件即巡检详情，悬浮窗探活显示"
     },
     {
+      "id": "md-gate",
+      "label": "文档头全仓巡检",
+      "shortLabel": "MD",
+      "kind": "process_service",
+      "port": null,
+      "processName": "node.exe",
+      "cmdMatch": "svc md-gate",
+      "logFile": "D:/Item/fsj-run/svc/md-gate.log",
+      "startCmd": "C:/Program Files/nodejs/node.exe",
+      "startArgs": [
+        "D:/Item/fsj-cli/bin/fsj.mjs",
+        "svc",
+        "md-gate"
+      ],
+      "cwd": "D:/Item/fsj-cli",
+      "autoRestart": true,
+      "optional": true,
+      "respawnWatchMs": 5000,
+      "description": "文档头全仓巡检（01 派 12-25：提交前的门只查「本次暂存的文件」，没人提交的文档没人拦，存量堆到 98 份）：每天跑一次 fsj check md 全仓（默认 24 小时一轮，环境变量 MD_GATE_INTERVAL_MS 可调），结果写 md-gate-state.json、md-gate.log——不合规亮红灯并列出路径与第几行；只读，不改不删任何文档。手动跑一次：fsj svc md-gate --once"
+    },
+    {
       "id": "dac-pg",
       "label": "社区站数据库",
       "shortLabel": "PG",
