@@ -286,6 +286,17 @@
       "processName": "node.exe",
       "cmdMatch": "mem backup --all",
       "logFile": "D:/Item/fsj-run/backup/membackup-daily.log"
+    },
+    {
+      "id": "kanban-snapshot",
+      "label": "派工台账看板快照",
+      "shortLabel": "KAN",
+      "autoRestart": false,
+      "optional": true,
+      "description": "派工台账看板快照（052 12-30 建，01 派单/东城拍板）：Windows 计划任务 FSJ-Kanban-Hourly 每小时一轮，纯脚本读 Notion 派工台账六档计数＋候验收前 3 条填 HTML，走 File Upload API 换看板页（Notion「派工台账看板（快照版 · 自动刷新）」）的 embed。集成令牌运行时读 dac .env 的 NOTION_TOKEN，不落文件。这条只在跑的十几秒内有进程，平时亮灰灯属正常；失败看任务结果码和 kanban-hourly.log",
+      "kind_extra": "scheduled_task",
+      "taskName": "FSJ-Kanban-Hourly",
+      "logFile": "D:/Item/fsj-run/kanban/kanban-hourly.log"
     }
   ],
   "memAgents": [
